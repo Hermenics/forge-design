@@ -1,0 +1,27 @@
+# Local evaluation runs contain machine paths, draft reports, and media with
+# reuse rights that have not been reviewed for publication.
+/evaluations/
+
+# Internal working notes are kept locally, not in the public package.
+/references/terminal-design-plan.md
+/skills/README.md
+
+# Python-generated files
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local development environments and installed dependencies
+.venv/
+venv/
+.wr-venv/
+node_modules/
+
+# Local credentials and environment files
+.env
+.env.*
+!.env.example
+
+# Operating system metadata
+.DS_Store
+Thumbs.db
