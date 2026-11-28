@@ -1,8 +1,62 @@
-# Install Website Replication v5 into Forge Design
+# Install Website Replication v5.1
 
-1. Back up your existing `~/forge-design` folder.
-2. If using the full ZIP, extract its `forge-design/` directory into your home directory. If using the patch ZIP, extract it into the parent of the existing `forge-design/` folder (normally your home directory), preserving its internal paths. Merge the files; do not nest one forge-design directory inside another.
-3. The patch contains the replication subskill, its associated verification reference and its new release evaluation. It does not replace the main `SKILL.md` or any unrelated subskill. The full ZIP uses the exact parent `SKILL.md` supplied in the project.
-4. Install the v5 engine dependencies using the commands in `README.md`, and run the bundled unit tests and offline smoke before spending Codex quota on an external benchmark.
-5. Invoke Forge Design normally (`$forge-design` in Codex CLI) with an authorized URL. The main skill already routes to `~/forge-design/skills/website-replication/SKILL.md`.
-6. For live work, establish the required external network isolation documented in `engine/SECURITY.md` before using the capture engine. The tool does not configure that boundary automatically.
+This update is scoped to `skills/website-replication/`; keep the matching engine, docs, and tests together. It does not change Forge Design's top-level routing or any other subskill.
+
+## Requirements
+
+- Linux with Python 3.10 or newer.
+- A local Podman rootless runtime or Docker Engine accessible to the current user. No runtime is installed automatically and no command uses `sudo`.
+- cgroup v2, the runtime's default seccomp filter, and AppArmor or SELinux enabled. The runtime must enforce non-root containers and hard memory/CPU/PID limits.
+- Network access during `sandbox setup` to fetch the pinned Playwright base image and Python dependencies. Capture itself still requires a passing profile and follows the sandbox policy.
+- The browser container runs with the pinned `engine/seccomp-chromium.json` (default-deny, with only Chromium's own sandbox syscalls allowed). A runtime that rejects an explicit seccomp profile, or a kernel that forbids unprivileged user namespaces inside containers, will fail `doctor` and keep capture blocked.
+
+Docker Desktop, macOS, Windows, remote Docker contexts, and rootless Docker are not homologated by this release. A runtime being installed is not sufficient; `doctor` must pass on that machine.
+
+## Prepare the sandbox
+
+```sh
+cd ~/forge-design/skills/website-replication
+python engine/forge.py sandbox doctor
+python engine/forge.py sandbox setup
+python engine/forge.py sandbox doctor
+```
+
+The first `doctor` can report `BLOCKED` when no image profile is present. `setup` then builds the isolated browser image locally, records the immutable base digest and resulting image ID under `${XDG_STATE_HOME:-~/.local/state}/forge-design/website-replication/sandbox/`, and runs the disposable integration probes. Proceed only if the last command returns `"status": "OK"` and `"supported": true`. Otherwise use [troubleshooting](engine/TROUBLESHOOTING.md); do not remove controls or run live capture as a fallback.
+
+No daemon setting, host firewall rule, runtime socket mount, privileged container, or host package install is created by the skill. Docker Engine itself may use a root-owned daemon; Docker users are already trusted with that daemon, while the browser container receives no daemon socket. Containers share the host kernel, so this is not VM isolation.
+
+## Capture
+
+Get authorization to observe the source and separate authorization to reuse code/assets. Start a local replica server bound to `127.0.0.1`, then capture into new directories:
+
+```sh
+python engine/forge.py capture https://authorized.example/ \
+  --side source --strategy import --authorized --sandbox required \
+  --out .forge-replication/source
+
+python engine/forge.py capture http://127.0.0.1:4173/ \
+  --side replica --strategy import --authorized --sandbox required \
+  --out .forge-replication/replica
+```
+
+Use `source-assisted`, `import`, or `independent` only as defined in the v5 contract. Local preview access is relayed to the exact loopback host and port supplied in the replica URL. HTTPS CONNECT is available for public source requests, but it is opaque to the proxy; see [security limitations](engine/SECURITY.md).
+
+For a trusted repository fixture, pass `--fixture tests/fixtures/site.html`. Fixture capture stays in a `--network none` container and blocks all HTTP(S) requests. `--allow-unsandboxed` is a deprecated fixture-only compatibility option; Chromium Sandbox stays enabled and the Forge container is still mandatory.
+
+## Inspect, clean, and test
+
+The supervisor normally removes the run's containers and temporary files before returning. The CLI prints a `run_id` for recovery and audit:
+
+```sh
+python engine/forge.py sandbox inspect --run-id RUN_ID
+python engine/forge.py sandbox cleanup --run-id RUN_ID
+```
+
+Cleanup requires the recorded runtime and exact run ID and removes only matching Forge labels and names. A later `doctor`, `setup`, or capture recovers state left by an abrupt process death. Never use a broad container prune to clean a Forge run.
+
+```sh
+python -m unittest discover -s tests -p 'test_*.py' -v
+python -m unittest tests.test_sandbox_integration -v
+```
+
+The integration module must run on the host with the runtime client and a locked image whose `doctor` passes; it then exercises the real no-egress probes, a replica capture through the preview relay, and SIGTERM/SIGKILL cleanup. If the runtime, image or profile is unavailable it reports `NOT RUN`, which is not a pass. Review [the test report](engine/TEST-REPORT-v5.1.md), [runtime matrix](engine/RUNTIME-COMPATIBILITY.md), and [troubleshooting](engine/TROUBLESHOOTING.md).

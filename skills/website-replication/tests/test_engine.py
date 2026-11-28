@@ -1,9 +1,11 @@
 import os,sys,tempfile,unittest,hashlib,json,threading,http.server,urllib.request,socket
 from pathlib import Path
+from unittest.mock import patch
 from PIL import Image
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'engine'))
-from core import safe_http,origin,spec_validate,Assets,css_urls,write,read,seal,integrity,fresh,inside,sha
-from egress import endpoints,egress
+import core
+from core import safe_http,origin,spec_validate,Assets,css_urls,write,read,seal,integrity,fresh,inside,sha,fixture_path,loopback_origin,require_os_isolation,browser_session,capture
+from egress import endpoints,egress,connect_authority
 from importer import clean_svg,Importer,import_run
 from verify import Check,compare_motion,DEFAULT,verify
 
@@ -11,13 +13,80 @@ class SecurityTests(unittest.TestCase):
     def test_local_private_and_credentials(self):
         for u in ('http://127.0.0.1:9/','http://169.254.169.254/','http://192.168.1.1/','http://[::1]/','http://user:pass@example.com/','file:///etc/passwd','http://2130706433/'):
             self.assertFalse(safe_http(u),u)
-        self.assertTrue(safe_http('http://127.0.0.1:9000',('http','127.0.0.1',9000)))
-        self.assertFalse(safe_http('http://127.0.0.1:9001',('http','127.0.0.1',9000)))
+        local=('http','127.0.0.1',9000)
+        self.assertTrue(safe_http('http://127.0.0.1:9000',local))
+        self.assertFalse(safe_http('http://127.0.0.1:9001',local))
+        self.assertTrue(safe_http('http://8.8.8.8/',resolve=False))
+        self.assertFalse(safe_http('http://8.8.8.8/',('http','8.8.8.8',80),resolve=False))
     def test_proxy_all_dns_answers_and_ports(self):
         def fake(*args,**kw):return [(2,1,6,'',('8.8.8.8',443)),(2,1,6,'',('127.0.0.1',443))]
         with self.assertRaises(ValueError):endpoints('mixed.example',443,resolver=fake)
         with self.assertRaises(ValueError):endpoints('example.com',22,resolver=fake)
         with self.assertRaises(ValueError):endpoints('example.com',443,replica=True,resolver=fake)
+    def test_ipv4_mapped_ipv6_is_not_a_public_address(self):
+        def mapped(*args,**kwargs):return [(socket.AF_INET6,socket.SOCK_STREAM,6,'',('::ffff:127.0.0.1',443,0,0))]
+        with self.assertRaises(ValueError):endpoints('mapped.example',443,resolver=mapped)
+        self.assertFalse(safe_http('http://mapped.example/',resolve=True,resolver=mapped))
+    def test_allow_local_only_accepts_loopback_origin(self):
+        for u in ('http://127.0.0.1:9000/','https://[::1]:9443/','http://localhost:9/'):
+            self.assertEqual(loopback_origin(u),origin(u))
+        for u in ('http://8.8.8.8/','http://example.com/','http://user@127.0.0.1/'):
+            self.assertIsNone(loopback_origin(u),u)
+        self.assertFalse(safe_http('http://8.8.8.8/',('http','8.8.8.8',80),resolve=False))
+    def test_zero_port_is_not_normalized_to_the_default_port(self):
+        for u in ('http://example.com:0/', 'http://127.0.0.1:0/'):
+            self.assertFalse(safe_http(u,resolve=False),u)
+            self.assertIsNone(loopback_origin(u),u)
+    def test_connect_authority_is_strict_and_https_only(self):
+        for value in ('example.com:443','[2606:4700:4700::1111]:443'):
+            host,port=connect_authority(value);self.assertEqual(port,443);self.assertTrue(host)
+        for value in ('example.com:80','example.com:444','example.com','user@example.com:443','example.com:443/path','example.com:443?x','[::1]:443','example.com:443\\r\\nHost: evil'):
+            with self.subTest(value=value),self.assertRaises(ValueError):connect_authority(value)
+    def test_fixture_paths_are_repository_confined(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);engine=root/'engine';engine.mkdir();fixtures=root/'tests'/'fixtures';fixtures.mkdir(parents=True)
+            good=fixtures/'site.html';good.write_text('<!doctype html><title>fixture</title>')
+            outside=root/'outside.html';outside.write_text('<html>no</html>')
+            with patch.object(core,'HERE',engine):
+                self.assertEqual(fixture_path(good),good.resolve())
+                with self.assertRaises(ValueError):fixture_path(outside)
+                link=fixtures/'.escape.html'
+                try:
+                    link.symlink_to(outside)
+                    with self.assertRaises(ValueError):fixture_path(link)
+                finally:link.unlink(missing_ok=True)
+    def test_capture_cli_gates_apply_to_direct_core_calls(self):
+        with self.assertRaisesRegex(ValueError,'BLOCKED: live capture must be started by the verified Forge sandbox supervisor'):
+            require_os_isolation()
+        with self.assertRaisesRegex(ValueError,'BLOCKED: fixture capture must be started by the verified Forge no-egress supervisor'):
+            require_os_isolation(fixture=True)
+        args=type('Args',(),{'authorized':True,'url':'https://fixture.invalid/','fixture':str(Path(__file__).parent/'fixtures'/'site.html'),'allow_local':False})()
+        with self.assertRaisesRegex(ValueError,'BLOCKED: fixture capture must be started by the verified Forge no-egress supervisor'):
+            capture(args)
+        with self.assertRaisesRegex(ValueError,'BLOCKED: fixture capture must be started by the verified Forge no-egress supervisor'):
+            with browser_session(args.url,args.fixture,[1,1],None,True,False,True,'source',None,'desktop'):
+                self.fail('Capture must not launch without OS-level isolation')
+    def test_proxy_rejects_framing_ambiguity_bodies_and_methods(self):
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):self.send_response(200);self.end_headers();self.wfile.write(b'fixture')
+            def log_message(self,*a):pass
+        s=http.server.ThreadingHTTPServer(('127.0.0.1',0),H);threading.Thread(target=s.serve_forever,daemon=True).start()
+        try:
+            with egress(('http','127.0.0.1',s.server_port),True) as p:
+                def request(method='GET',extra='',body=b''):
+                    raw=f'{method} http://127.0.0.1:{s.server_port}/ HTTP/1.1\r\nHost: 127.0.0.1:{s.server_port}\r\n{extra}Connection: close\r\n\r\n'.encode()+body
+                    with socket.create_connection(('127.0.0.1',p.server_port),timeout=3) as q:
+                        q.sendall(raw);q.settimeout(3);out=bytearray()
+                        while True:
+                            block=q.recv(4096)
+                            if not block:return bytes(out)
+                            out.extend(block)
+                self.assertIn(b'fixture',request())
+                for extra,body in (('Content-Length: 1\r\n',b'x'),('Content-Length: 0\r\nContent-Length: 0\r\n',b''),('Transfer-Encoding: chunked\r\n',b'0\r\n\r\n'),('Host: evil\r\n',b'')):
+                    response=request(extra=extra,body=body)
+                    self.assertTrue(response.startswith((b'HTTP/1.0 400',b'HTTP/1.1 400')) or b'403' in response)
+                self.assertIn(b'405',request('TRACE'))
+        finally:s.shutdown();s.server_close()
     def test_proxy_local_forward_and_reject(self):
         class H(http.server.BaseHTTPRequestHandler):
             def do_GET(self):self.send_response(200);self.end_headers();self.wfile.write(b'fixture')
@@ -27,7 +96,7 @@ class SecurityTests(unittest.TestCase):
             with egress(('http','127.0.0.1',s.server_port),True) as p:
                 def get(path):
                     with socket.create_connection(('127.0.0.1',p.server_port),timeout=3) as q:
-                        q.sendall(f'GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'.encode());out=b''
+                        q.sendall(f'GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{s.server_port}\r\nConnection: close\r\n\r\n'.encode());out=b''
                         while True:
                             d=q.recv(4096)
                             if not d:return out

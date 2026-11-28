@@ -1,6 +1,6 @@
 # Website Replication — reference comparison protocol
 
-Applies only to reference reproduction. See [Website Replication v5](../skills/website-replication/SKILL.md) and its [tool guide](../skills/website-replication/README.md). The unified v5 engine is the default. The detailed v4 protocols and helpers are retained as legacy evidence tools, not an alternative to the v5 completion gate. This is complementary to [visual verification](visual-verification.md), not a design recipe.
+Applies only to reference reproduction. See [Website Replication v5.1](../skills/website-replication/SKILL.md) and its [tool guide](../skills/website-replication/README.md). The unified v5.1 engine is the default. The detailed v4 protocols and helpers are retained as legacy evidence tools, not an alternative to the v5.1 completion gate. This is complementary to [visual verification](visual-verification.md), not a design recipe.
 
 ## Evidence matrix
 
@@ -20,6 +20,8 @@ Applies only to reference reproduction. See [Website Replication v5](../skills/w
 Verify the page is the intended target, not an error or challenge. Seek permitted source and resources before manual approximation. Inspect source links and actual deployment/version; open source code does not automatically license every image, font or logo. Prefer authorized reuse when it improves fidelity; use measured reconstruction for other parts. The implementation stack is independent of the source stack. Record gaps; no guesswork presented as verified.
 
 Collect reference evidence before implementation. The v5 engine records per-view inventories, assets (with opaque URL identities to distinguish variants), inline SVG evidence, text, controls, styles, fonts, and section geometry. Capture caps, unavailable fonts, unsuccessful downloads, iframes, canvas, dynamic content and unsupported resources require manual inspection. The static source probe is not a rendering check. Retain a clean capture per iteration, with no stale screenshots.
+
+Before any capture, run `python engine/forge.py sandbox doctor`; if the image profile is missing, run `sandbox setup` and then `doctor` again. Proceed only when the exact local runtime reports `status: OK` and `supported: true`. Capture automatically creates the per-run sandbox; `--isolated-network` is deprecated and is never proof of isolation. If the runtime is blocked, stop capture rather than disabling browser/runtime controls. Bind a local replica preview to loopback and let the exact-origin relay handle access; do not publish the dev server to the LAN. See [sandbox installation](../skills/website-replication/engine/SANDBOX-INSTALL.md) and [security limits](../skills/website-replication/engine/SECURITY.md), especially the opaque HTTPS CONNECT limitation.
 
 ## Comparison and triage
 

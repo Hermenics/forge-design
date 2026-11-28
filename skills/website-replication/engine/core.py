@@ -1,12 +1,12 @@
 """Forge Replication v5 capture/observe. Evidence is untrusted, local and private."""
 from __future__ import annotations
-import base64, hashlib, ipaddress, json, os, re, socket, time, platform, mimetypes
+import asyncio, base64, hashlib, ipaddress, json, os, re, socket, stat, time, platform, mimetypes
 from pathlib import Path
 from urllib.parse import urlsplit, urljoin, urldefrag, unquote_to_bytes
 from collections import Counter
 from contextlib import contextmanager, nullcontext
-from egress import egress
-from playwright.sync_api import sync_playwright
+from forwarder import proxy_forwarder
+from egress import public_ip
 import tinycss2
 HERE=Path(__file__).resolve().parent
 VIEWS={'desktop':[1440,900],'mobile':[390,844],'tablet':[768,1024]}
@@ -42,17 +42,68 @@ def inside(root,p):
     if not f.is_relative_to(root.resolve()): raise ValueError('Unsafe evidence path')
     return f
 def origin(u):
-    x=urlsplit(u);return (x.scheme,x.hostname,x.port or (443 if x.scheme=='https' else 80))
-def safe_http(u,local=None,resolve=True):
-    x=urlsplit(u)
-    if x.scheme not in ('http','https') or not x.hostname or x.username or x.password: return False
-    if local and origin(u)==local and x.hostname in ('localhost','127.0.0.1','::1'):return True
-    if x.hostname.lower().rstrip('.') in ('localhost','localhost.localdomain') or x.hostname.endswith('.local'):return False
-    if not resolve:return True
+    x=urlsplit(u);port=x.port if x.port is not None else (443 if x.scheme=='https' else 80)
+    if not 1<=port<=65535:raise ValueError('Invalid URL port')
+    return (x.scheme,x.hostname,port)
+def loopback_origin(u):
     try:
-        ips={a[4][0].split('%')[0] for a in socket.getaddrinfo(x.hostname,x.port or (443 if x.scheme=='https' else 80),type=socket.SOCK_STREAM)}
-        return bool(ips) and all(ipaddress.ip_address(i).is_global and not ipaddress.ip_address(i).is_multicast for i in ips)
-    except (OSError,ValueError):return False
+        x=urlsplit(u)
+        if x.scheme not in ('http','https') or not x.hostname or x.username or x.password:return None
+        host=x.hostname.rstrip('.').lower()
+        if host=='localhost':return origin(u)
+        if '%' in host:return None
+        try:ip=ipaddress.ip_address(host)
+        except ValueError:return None
+        if not ip.is_loopback:return None
+        return origin(u)
+    except (ValueError,TypeError):return None
+
+def safe_http(u,local=None,resolve=True,resolver=socket.getaddrinfo):
+    try:
+        x=urlsplit(u)
+        if x.scheme not in ('http','https') or not x.hostname or x.username or x.password:return False
+        actual=origin(u)
+        if local is not None:return loopback_origin(u)==local and actual==local
+        host=x.hostname.lower().rstrip('.')
+        if '%' in host:return False
+        if host in ('localhost','localhost.localdomain') or host.endswith('.local'):return False
+        if not resolve:
+            try:
+                ip=ipaddress.ip_address(x.hostname)
+                return public_ip(ip) and actual[2] in (80,443)
+            except ValueError:
+                return actual[2] in (80,443)
+        rows=resolver(x.hostname,actual[2],type=socket.SOCK_STREAM)
+        addresses=[row[4][0] for row in rows]
+        if any('%' in raw for raw in addresses):return False
+        ips={ipaddress.ip_address(raw) for raw in addresses}
+        if not ips:return False
+        return all(public_ip(ip) for ip in ips)
+    except (OSError,ValueError,TypeError,IndexError):return False
+
+def require_os_isolation(fixture=False):
+    from sandbox import require_fixture_capture, require_live_capture
+    return require_fixture_capture() if fixture else require_live_capture()
+
+def fixture_path(path):
+    if os.environ.get('FORGE_SANDBOX_WORKER') == '1' and str(path) == '/run/forge-input/fixture.html':
+        info=Path(path).stat()
+        if stat.S_ISREG(info.st_mode):return Path(path)
+        raise ValueError('Mounted fixture is not a regular file')
+    base=(HERE.parent/'tests'/'fixtures').resolve()
+    candidate=Path(os.path.abspath(path))
+    try:
+        if not candidate.is_relative_to(base):raise ValueError('Fixture must be inside tests/fixtures')
+        current=base
+        for part in candidate.relative_to(base).parts:
+            current=current/part
+            if current.is_symlink():raise ValueError('Symlink fixture paths are not allowed')
+        resolved=candidate.resolve(strict=True)
+        info=resolved.stat()
+        if not resolved.is_relative_to(base) or not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:
+            raise ValueError('Fixture must be a single-link regular file inside tests/fixtures')
+        return resolved
+    except (OSError,RuntimeError) as exc:raise ValueError('Invalid fixture path') from exc
 
 def norm(s):return ' '.join(s.split())
 def css_urls(text):
@@ -143,28 +194,42 @@ class Assets:
 
 @contextmanager
 def browser_session(url,fixture,viewport,chromium,isolated,allow_local,allow_unsandboxed,side,assets,view,theme='light',reduced='no-preference'):
-    """Route-level defense in depth; external network isolation is mandatory for live capture."""
-    if not fixture and not isolated:raise ValueError('Live capture needs --isolated-network (operator must enforce network egress isolation)')
-    local=origin(url) if allow_local and not fixture else None
-    if not fixture and not safe_http(url,local):raise ValueError('URL not permitted')
+    """The browser has no network interface; only its fixed local-to-Unix proxy bridge is reachable."""
+    require_os_isolation(fixture=bool(fixture))
+    from playwright.sync_api import sync_playwright
+    local=loopback_origin(url) if side=='replica' and not fixture else None
+    if allow_local and not local:raise ValueError('Local preview must use an explicit loopback origin')
+    if not fixture and not safe_http(url,local,resolve=False):raise ValueError('URL not permitted')
     if side=='replica' and not fixture and not local:raise ValueError('Replica must use explicit loopback origin')
-    if os.name!='nt' and os.geteuid()==0 and not allow_unsandboxed:raise ValueError('Run non-root with browser sandbox; fixture-only --allow-unsandboxed available')
+    if os.name!='nt' and os.geteuid()==0:raise ValueError('Run non-root with the Chromium Sandbox enabled')
     if allow_unsandboxed and not fixture:raise ValueError('Unsandboxed mode only permitted for offline fixtures')
-    with (nullcontext(None) if fixture else egress(local,side=='replica')) as proxy, sync_playwright() as pw:
-        options={'proxy':{'server':f'http://127.0.0.1:{proxy.server_port}','bypass':'<-loopback>'}} if proxy else {}
-        b=pw.chromium.launch(headless=True,chromium_sandbox=not allow_unsandboxed,**options,**({'executable_path':chromium} if chromium else {}),args=['--disable-quic','--disable-background-networking','--disable-sync','--no-first-run','--force-webrtc-ip-handling-policy=disable_non_proxied_udp'])
+    if not fixture and not os.environ.get('FORGE_PROXY_SOCKET'):raise ValueError('Controlled proxy socket is missing')
+    with (nullcontext(None) if fixture else proxy_forwarder(os.environ['FORGE_PROXY_SOCKET'])) as proxy_port, sync_playwright() as pw:
+        options={'proxy':{'server':f'http://127.0.0.1:{proxy_port}','bypass':'<-loopback>'}} if proxy_port else {}
+        b=pw.chromium.launch(headless=True,chromium_sandbox=True,channel='chromium',**options,**({'executable_path':chromium} if chromium else {}),args=['--disable-quic','--disable-background-networking','--disable-sync','--no-first-run','--force-webrtc-ip-handling-policy=disable_non_proxied_udp'])
         try:
             ctx=b.new_context(viewport={'width':viewport[0],'height':viewport[1]},device_scale_factor=1,locale='en-US',timezone_id='UTC',color_scheme=theme,reduced_motion=reduced,service_workers='block',accept_downloads=False,permissions=[])
             blocked=[]; errors=[]; network=[]; request_count=0; started=time.monotonic()
             def route(r):
                 nonlocal request_count
                 request_count+=1;u=r.request.url
-                try:ok=not fixture and request_count<=3000 and time.monotonic()-started<180 and r.request.method in ('GET','HEAD') and safe_http(u,local) and (side!='replica' or origin(u)==local)
+                try:
+                    headers=r.request.all_headers()
+                    credentialed=any(k.lower() in ('authorization','cookie','proxy-authorization') for k in headers)
+                    ok=not fixture and request_count<=3000 and time.monotonic()-started<180 and r.request.method in ('GET','HEAD') and not credentialed and safe_http(u,local,resolve=False) and (side!='replica' or origin(u)==local)
                 except Exception:ok=False
                 if ok:r.continue_()
                 else:blocked.append({'url':u[:300],'method':r.request.method,'type':r.request.resource_type});r.abort()
             ctx.route('**/*',route)
-            ctx.route_web_socket('**/*',lambda ws: (blocked.append({'url':ws.url[:300],'type':'websocket'}),ws.close()))
+            def block_socket(ws):
+                # The sync close() call deadlocks inside a WebSocket route handler because the
+                # handler runs on the event loop; the route never connects to a server either way.
+                blocked.append({'url':ws.url[:300],'type':'websocket'})
+                try:
+                    impl=getattr(ws,'_impl_obj',None)
+                    if impl is not None:asyncio.get_running_loop().create_task(impl.close(1008,'WebSockets are disabled'))
+                except Exception:pass
+            ctx.route_web_socket('**/*',block_socket)
             page=ctx.new_page();page.set_default_timeout(4000);page.set_default_navigation_timeout(15000)
             ctx.on('page',lambda p:p.close() if p!=page else None)
             page.on('pageerror',lambda e:errors.append(str(e)[:500]))
@@ -194,7 +259,7 @@ def browser_session(url,fixture,viewport,chromium,isolated,allow_local,allow_uns
                     if not res or not res.ok:raise RuntimeError(f'Navigation failed: {res.status if res else "no response"}')
                 page.evaluate('()=>Promise.race([document.fonts.ready,new Promise(r=>setTimeout(r,2500))])');page.wait_for_timeout(120)
             reset()
-            yield page,cdp,headers,blocked,errors,reset,proxy,network,{'browser':b.version,'platform':platform.platform(),'dpr':1,'locale':'en-US','timezone':'UTC','theme':theme,'reduced_motion':reduced,'transport':'offline-fixture' if fixture else 'live'}
+            yield page,cdp,headers,blocked,errors,reset,None,network,{'browser':b.version,'platform':platform.platform(),'dpr':1,'locale':'en-US','timezone':'UTC','theme':theme,'reduced_motion':reduced,'transport':'offline-fixture' if fixture else 'unix-egress-proxy'}
         finally:b.close()
 
 def probe(page,compact=False):return page.evaluate((HERE/'probe.js').read_text(),{'limit':15000,'compact':compact})
@@ -364,14 +429,18 @@ def landmarks(page,root,assets,view,initial):
     return rows,limit
 
 def capture(args):
-    if not args.authorized or not safe_http(args.url,origin(args.url) if args.allow_local else None,resolve=False):raise ValueError('Authorized HTTP(S) URL required')
+    require_os_isolation(fixture=bool(args.fixture))
+    fixture=fixture_path(args.fixture) if args.fixture else None
+    local=loopback_origin(args.url) if args.side=='replica' and not fixture else None
+    if args.allow_local and not local:raise ValueError('Local preview must use an explicit loopback origin')
+    if not args.authorized or not safe_http(args.url,local,resolve=False):raise ValueError('Authorized HTTP(S) URL required')
     spec=spec_validate(read(Path(args.spec))) if args.spec else {'cases':[]};views=view_map(args.views);root=fresh(args.out);assets=Assets(root)
     manifest={'schema':5,'side':args.side,'url':args.url,'fixture':bool(args.fixture),'strategy':args.strategy,'spec':spec,'spec_hash':sha(json.dumps(spec,sort_keys=True).encode()),'views':{},'status':'partial','authorization':args.authorized,'created':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())}
     write(root/'manifest.json',manifest);assets.save()
     for view,vp in views.items():
         folder=root/view;folder.mkdir();row={'status':'blocked','viewport':vp};manifest['views'][view]=row
         try:
-            with browser_session(args.url,args.fixture,vp,args.chromium,args.isolated_network,args.allow_local,args.allow_unsandboxed,args.side,assets,view,args.theme,args.reduced_motion) as (page,cdp,headers,blocked,errors,reset,proxy,network,env):
+            with browser_session(args.url,fixture,vp,args.chromium,args.isolated_network,args.allow_local,args.allow_unsandboxed,args.side,assets,view,args.theme,args.reduced_motion) as (page,cdp,headers,blocked,errors,reset,proxy,network,env):
                 row['environment']=env;initial=snap(page,folder,'initial',assets,view);row['warnings']=cdp_capture(page,cdp,headers,folder,assets,view)
                 row['observed_url']=initial['observedURL'];row['title']=initial['title']
                 if not args.fixture and re.search(r'^(access denied|just a moment|attention required|captcha|403 forbidden|429 too many requests|404 not found)',initial['title'],re.I):row['warnings'].append('Possible challenge/error page; verify source identity')

@@ -2,13 +2,16 @@
 """Forge Replication v5 unified CLI."""
 import argparse,json,os,sys,subprocess,time
 from pathlib import Path
-from core import capture,read,write,inside,view_map
-from importer import import_run
-from verify import verify
+from sandbox import MEMORY_MAX_MIB, cleanup as sandbox_cleanup, capture as sandbox_capture, doctor as sandbox_doctor, inspect as sandbox_inspect, setup as sandbox_setup
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest='cmd',required=True)
-    c=sub.add_parser('capture',help='capture source or replica with the same observation spec');c.add_argument('url',help='actual authorized URL, or logical URL for --fixture');c.add_argument('--out',required=True);c.add_argument('--side',choices=['source','replica'],required=True);c.add_argument('--strategy',choices=['source-assisted','import','independent'],required=True);c.add_argument('--authorized',action='store_true',required=True,help='operator confirms capture authorization');c.add_argument('--views',default='desktop,mobile');c.add_argument('--spec');c.add_argument('--fixture',help='offline trusted local HTML (no network)');c.add_argument('--chromium',default=os.getenv('CHROMIUM_PATH'));c.add_argument('--isolated-network',action='store_true',help='operator confirms externally enforced browser egress isolation');c.add_argument('--allow-local',action='store_true',help='allow exact loopback origin only');c.add_argument('--allow-unsandboxed',action='store_true',help='offline fixture only');c.add_argument('--theme',choices=['light','dark'],default='light');c.add_argument('--reduced-motion',choices=['reduce','no-preference'],default='no-preference');c.add_argument('--deadline',type=int,default=600);c.add_argument('--memory-mib',type=int,default=2500)
+    sb=sub.add_parser('sandbox',help='diagnose or manage Forge-labelled sandbox resources');sba=sb.add_subparsers(dest='sandbox_cmd',required=True)
+    sd=sba.add_parser('doctor',help='run real disposable isolation and proxy checks');sd.add_argument('--runtime',choices=['podman','docker'])
+    ss=sba.add_parser('setup',help='build the pinned browser image and verify the runtime profile');ss.add_argument('--runtime',choices=['podman','docker'])
+    si=sba.add_parser('inspect',help='inspect Forge-labelled v5.1 resources');si.add_argument('--runtime',choices=['docker','podman']);si.add_argument('--run-id')
+    sc=sba.add_parser('cleanup',help='remove only individually verified stopped Forge-labelled resources');sc.add_argument('--runtime',choices=['docker','podman']);sc.add_argument('--run-id',required=True)
+    c=sub.add_parser('capture',help='capture source or replica inside the required Forge Sandbox');c.add_argument('url',help='actual authorized URL, or logical URL for --fixture');c.add_argument('--out',required=True);c.add_argument('--side',choices=['source','replica'],required=True);c.add_argument('--strategy',choices=['source-assisted','import','independent'],required=True);c.add_argument('--authorized',action='store_true',required=True,help='operator confirms capture authorization');c.add_argument('--sandbox',choices=['required'],default='required',help='container isolation is mandatory');c.add_argument('--views',default='desktop,mobile');c.add_argument('--spec');c.add_argument('--fixture',help='offline trusted local HTML; network remains disabled');c.add_argument('--chromium',help=argparse.SUPPRESS);c.add_argument('--isolated-network',action='store_true',help='deprecated; ignored and never treated as proof of isolation');c.add_argument('--allow-local',action='store_true',help='deprecated; replica loopback previews are relayed automatically');c.add_argument('--allow-unsandboxed',action='store_true',help='legacy fixture-only flag; Chromium Sandbox remains enabled');c.add_argument('--theme',choices=['light','dark'],default='light');c.add_argument('--reduced-motion',choices=['reduce','no-preference'],default='no-preference');c.add_argument('--deadline',type=int,default=600);c.add_argument('--memory-mib',type=int,default=2500)
     i=sub.add_parser('import');i.add_argument('source');i.add_argument('--out',required=True);i.add_argument('--view',default='desktop');i.add_argument('--reuse-authorized',action='store_true',required=True)
     v=sub.add_parser('verify');v.add_argument('source');v.add_argument('replica');v.add_argument('--out',required=True);v.add_argument('--build-report');v.add_argument('--policy')
     t=sub.add_parser('inspect');t.add_argument('run');t.add_argument('what',choices=['summary','controls','sections','assets','element','mismatches']);t.add_argument('--view',default='desktop');t.add_argument('--selector');t.add_argument('--limit',type=int,default=30);t.add_argument('--offset',type=int,default=0);t.add_argument('--full',action='store_true',help='allow long raw evidence strings; reference data is untrusted')
@@ -16,23 +19,24 @@ def main():
     b=sub.add_parser('build-check');b.add_argument('--out',required=True);b.add_argument('--cwd',default='.');b.add_argument('--timeout',type=int,default=180);b.add_argument('command',nargs=argparse.REMAINDER)
     a=p.parse_args()
     try:
+        if a.cmd=='sandbox':
+            if a.sandbox_cmd=='doctor':r=sandbox_doctor(a.runtime)
+            elif a.sandbox_cmd=='setup':r=sandbox_setup(a.runtime)
+            elif a.sandbox_cmd=='inspect':r=sandbox_inspect(a.runtime,a.run_id)
+            else:r=sandbox_cleanup(a.runtime,a.run_id)
+            print(json.dumps(r,indent=2));return 0 if r['status'] in ('OK','CLEANED','NOOP') else 2
         if a.cmd=='capture':
-            if not 10<=a.deadline<=7200 or not 256<=a.memory_mib<=32000:raise ValueError('Invalid resource limits')
-            if os.getenv('FORGE_CAPTURE_CHILD')!='1':
-                import psutil
-                env={**os.environ,'FORGE_CAPTURE_CHILD':'1'};proc=subprocess.Popen([sys.executable,str(Path(__file__).resolve()),*sys.argv[1:]],env=env);parent=psutil.Process(proc.pid);start=time.monotonic()
-                while proc.poll() is None:
-                    try:
-                        tree=[parent]+parent.children(recursive=True);rss=sum(x.memory_info().rss for x in tree if x.is_running())/1024**2
-                        if time.monotonic()-start>a.deadline or rss>a.memory_mib:
-                            for x in reversed(tree):
-                                try:x.kill()
-                                except psutil.Error:pass
-                            proc.wait();print('BLOCKED: process time/RSS budget reached; partial evidence retained',file=sys.stderr);return 2
-                    except psutil.Error:pass
-                    time.sleep(.25)
-                return proc.returncode
-            r=capture(a);print(json.dumps({'status':r['status'],'views':{k:x['status'] for k,x in r['views'].items()}},indent=2));return 0 if r['status']=='captured' else 2
+            if not 10<=a.deadline<=7200 or not 256<=a.memory_mib<=MEMORY_MAX_MIB:raise ValueError('Invalid resource limits (memory cap is 8192 MiB)')
+            if a.isolated_network:print('Warning: --isolated-network is deprecated and does not affect enforcement; the Forge Sandbox is always required.',file=sys.stderr)
+            if os.getenv('FORGE_SANDBOX_WORKER')=='1':
+                from core import capture
+                r=capture(a)
+                print(json.dumps({'status':r['status'],'views':{k:x['status'] for k,x in r['views'].items()}},indent=2))
+                return 0 if r['status']=='captured' else 2
+            r=sandbox_capture(a);print(json.dumps(r,indent=2));return 0 if r['status']=='captured' else 2
+        from core import read,write,inside,view_map
+        from importer import import_run
+        from verify import verify
         if a.cmd=='import':r=import_run(a.source,a.out,a.view,a.reuse_authorized);print(json.dumps({'status':r['status'],'missing':len(r['missing']),'assets':len(r['assets'])}));return 0
         if a.cmd=='verify':r=verify(a.source,a.replica,a.out,read(Path(a.build_report)) if a.build_report else None,read(Path(a.policy)) if a.policy else None);print(json.dumps({k:r[k] for k in ('status','scope','counts')},indent=2));return 0 if r['status']=='PASS' else 2 if r['status']=='BLOCKED' else 3
         if a.cmd=='aggregate':

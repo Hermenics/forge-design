@@ -1,0 +1,22 @@
+ARG FORGE_BASE_IMAGE
+FROM ${FORGE_BASE_IMAGE}
+
+ARG FORGE_UID=1000
+ARG FORGE_GID=1000
+ARG REQUIREMENTS_SHA256
+
+LABEL io.forge.design.profile="v5.1" \
+      io.forge.design.requirements-sha256="${REQUIREMENTS_SHA256}"
+
+COPY requirements.txt /tmp/forge-requirements.txt
+RUN python -m pip install --no-cache-dir --disable-pip-version-check -r /tmp/forge-requirements.txt \
+    && rm -f /tmp/forge-requirements.txt \
+    && if ! getent group "${FORGE_GID}" >/dev/null; then groupadd --gid "${FORGE_GID}" forge; fi \
+    && if ! getent passwd "${FORGE_UID}" >/dev/null; then useradd --uid "${FORGE_UID}" --gid "${FORGE_GID}" --no-create-home --shell /usr/sbin/nologin forge; fi
+
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+USER ${FORGE_UID}:${FORGE_GID}
+WORKDIR /opt/forge/engine
