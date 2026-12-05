@@ -2,6 +2,7 @@ name: Forge v5.1 isolated validation
 on:
   push:
     branches: [forge-validation/wr-v51]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -605,6 +606,35 @@ jobs:
           git apply --check "$RUNNER_TEMP/seccomp.patch"
           git apply "$RUNNER_TEMP/seccomp.patch"
           printf 'Narrow seccomp candidate %s\n' 'dbb5dda4b7da2aa1e855171cce785ed241effcd2'
+      - name: Apply common runtime fixes
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/forge-repo"
+          base64 --decode <<'FORGE_RUNTIME_PATCH' | gzip -dc > "$RUNNER_TEMP/runtime-fixes.patch"
+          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
+          FORGE_RUNTIME_PATCH
+          printf '%s  %s\n' '3475c9cc93838411004b4101924275dd07a7785b91f8ac813b0fb76b7191f817' "$RUNNER_TEMP/runtime-fixes.patch" | sha256sum --check
+          git apply --check "$RUNNER_TEMP/runtime-fixes.patch"
+          git apply "$RUNNER_TEMP/runtime-fixes.patch"
+          printf 'Runtime fixes from %s\n' 'd647c521aef3d782c0fcc802f05a37881387646f'
       - name: Build and probe Docker sandbox
         shell: bash
         run: |
