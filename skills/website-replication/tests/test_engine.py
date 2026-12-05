@@ -7,9 +7,14 @@ import core
 from core import safe_http,origin,spec_validate,Assets,css_urls,write,read,seal,integrity,fresh,inside,sha,fixture_path,loopback_origin,require_os_isolation,browser_session,capture
 from egress import endpoints,egress,connect_authority
 from importer import clean_svg,Importer,import_run
+from chromium_capture import capture_flags
 from verify import Check,compare_motion,DEFAULT,transform_delta,verify
 
 class SecurityTests(unittest.TestCase):
+    def test_capture_browser_combines_feature_disables_with_existing_flags(self):
+        active = capture_flags(['--headless', '--disable-features=One,Two', '--disable-features=Two,Three'])
+        self.assertEqual(active, ['--headless', '--disable-features=One,Two,Three,AimEnabled'])
+
     def test_blocked_browser_evidence_keeps_only_the_origin(self):
         self.assertEqual(core._blocked_origin('wss://example.test:443/a/private?key=fixture#fragment'),
                          'wss://example.test:443')
@@ -134,6 +139,17 @@ class SecurityTests(unittest.TestCase):
             with self.assertRaises(ValueError):spec_validate(spec(step))
 
 class ImportTests(unittest.TestCase):
+    def test_original_empty_data_placeholder_is_preserved(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            Assets(root).save()
+            importer = Importer(root, root, 'desktop', True)
+            self.assertEqual(importer.asset('data:,', 'https://example.test/'), 'data:,')
+            self.assertEqual(importer.missing, [])
+            self.assertEqual(importer.exported, {})
+            self.assertIsNone(importer.asset('data:text/html,invalid', 'https://example.test/'))
+            self.assertEqual(len(importer.missing), 1)
+
     def test_css_urls(self):
         self.assertEqual(list(css_urls('background: image-set("a.png" 1x,url(b.png) 2x); mask:url("#local");')),['a.png','b.png','#local'])
     def test_css_import_and_variants(self):

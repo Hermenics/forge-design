@@ -65,7 +65,7 @@ class Importer:
         if sha(b)!=h:raise ValueError('Asset hash mismatch')
         return r,b
     def asset(self,raw,base):
-        if not raw or raw.startswith('#'):return raw
+        if not raw or raw == 'data:,' or raw.startswith('#'):return raw
         u,fragment=urldefrag(urljoin(base,raw));h=self.lookup(u)
         if not h:
             # data URLs in CSS/HTML are already bytes supplied by the authorized page.

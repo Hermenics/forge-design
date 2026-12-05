@@ -3,7 +3,7 @@ from pathlib import Path
 from collections import Counter
 from urllib.parse import urljoin,urldefrag
 import sys, json, math, re
-from core import read,write,fresh,inside,norm,select_for,integrity,sha
+from core import read,write,fresh,inside,norm,select_for,integrity,sha,loopback_origin
 sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'scripts'))
 from replication import visual_pair # reviewed v4 comparator; no network operations
 
@@ -111,6 +111,10 @@ def verify(source,replica,out,build=None,policy=None):
     c.guard('source/integrity',lambda:c.add('source/integrity',integrity(source)))
     c.guard('replica/integrity',lambda:c.add('replica/integrity',integrity(replica)))
     c.add('schema',a['schema']==b['schema']==5 and a['side']=='source' and b['side']=='replica' and a['authorization'] and b['authorization'])
+    reference_preview = a.get('reference_preview') is True
+    if reference_preview:
+        local = loopback_origin(a['url'])
+        c.add('scope/local-reference', not a['fixture'] and local is not None and local[0] == 'http')
     c.add('scope',a['fixture']==b['fixture'] and a['strategy']==b['strategy'] and a['spec_hash']==b['spec_hash'] and all(sha(json.dumps(x['spec'],sort_keys=True).encode())==x['spec_hash'] for x in (a,b)))
     c.add('viewport/coverage',set(a['views'])==set(b['views']) and {'desktop','mobile'}.issubset(a['views']))
     c.add('build',bool(build and build.get('exit_code')==0 and build.get('command') and build.get('finished')),build or 'Missing build/serve evidence')
@@ -179,5 +183,8 @@ def verify(source,replica,out,build=None,policy=None):
         if av['unsupported'] or bv['unsupported']:
             c.blocked(tag+'/special-surfaces',{'source':av['unsupported'],'replica':bv['unsupported'],'note':'Canvas/WebGL, iframes, shadow roots and media need specialized independent verification; current gate conservatively refuses full PASS.'})
     status='PASS' if c.rows and all(r['status']=='passed' for r in c.rows) else 'BLOCKED' if not any(x.get('status')=='captured' for x in a['views'].values()) or not any(x.get('status')=='captured' for x in b['views'].values()) else 'PARTIAL'
-    report={'schema':5,'status':status,'source_url':a['url'] if 'url' in a else None,'replica_url':b['url'] if 'url' in b else None,'strategy':a['strategy'],'fixture':a['fixture'],'scope':'offline-fixture only' if a['fixture'] else 'observed live routes/viewports only','checks':c.rows,'counts':dict(Counter(x['status'] for x in c.rows)),'policy':policy,'note':'PASS is limited to the explicit observed scope; not universal equivalence or legal certification.'};write(out/'report.json',report)
+    report={'schema':5,'status':status,'source_url':a['url'] if 'url' in a else None,'replica_url':b['url'] if 'url' in b else None,'strategy':a['strategy'],'fixture':a['fixture'],'scope':'offline-fixture only' if a['fixture'] else 'observed live routes/viewports only','checks':c.rows,'counts':dict(Counter(x['status'] for x in c.rows)),'policy':policy,'note':'PASS is limited to the explicit observed scope; not universal equivalence or legal certification.'}
+    if reference_preview:
+        report.update(reference_preview=True,scope='observed loopback reference routes/viewports only')
+    write(out/'report.json',report)
     return report

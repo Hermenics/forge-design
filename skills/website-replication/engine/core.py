@@ -205,22 +205,26 @@ def _blocked_origin(url):
 
 
 @contextmanager
-def browser_session(url,fixture,viewport,chromium,isolated,allow_local,allow_unsandboxed,side,assets,view,theme='light',reduced='no-preference',allowed_origins=()):
+def browser_session(url,fixture,viewport,chromium,isolated,allow_local,allow_unsandboxed,side,assets,view,theme='light',reduced='no-preference',allowed_origins=(),reference_preview=False):
     """The browser has no network interface; only its fixed local-to-Unix proxy bridge is reachable."""
     require_os_isolation(fixture=bool(fixture))
     from playwright.sync_api import sync_playwright
-    local=loopback_origin(url) if side=='replica' and not fixture else None
+    local=loopback_origin(url) if (side=='replica' or reference_preview) and not fixture else None
     if allow_local and not local:raise ValueError('Local preview must use an explicit loopback origin')
     if not fixture and not safe_http(url,local,resolve=False):raise ValueError('URL not permitted')
-    if side=='replica' and not fixture and not local:raise ValueError('Replica must use explicit loopback origin')
+    if (side=='replica' or reference_preview) and not fixture and not local:raise ValueError('Preview must use an explicit loopback origin')
     if os.name!='nt' and os.geteuid()==0:raise ValueError('Run non-root with the Chromium Sandbox enabled')
     if allow_unsandboxed and not fixture:raise ValueError('Unsandboxed mode only permitted for offline fixtures')
     if not fixture and not os.environ.get('FORGE_PROXY_SOCKET'):raise ValueError('Controlled proxy socket is missing')
     with (nullcontext(None) if fixture else proxy_forwarder(os.environ['FORGE_PROXY_SOCKET'])) as proxy_port, sync_playwright() as pw:
-        options={'proxy':{'server':f'http://127.0.0.1:{proxy_port}','bypass':'<-loopback>'}} if proxy_port else {}
-        b=pw.chromium.launch(headless=True,chromium_sandbox=True,channel='chromium',**options,**({'executable_path':chromium} if chromium else {}),args=['--disable-quic','--disable-background-networking','--disable-sync','--no-first-run','--force-webrtc-ip-handling-policy=disable_non_proxied_udp'])
+        proxy = {'server': f'http://127.0.0.1:{proxy_port}', 'bypass': '<-loopback>'} if proxy_port else None
+        browser_env = {**os.environ, 'FORGE_CHROMIUM_EXECUTABLE': chromium or pw.chromium.executable_path}
+        b=pw.chromium.launch(headless=True,chromium_sandbox=True,channel='chromium',
+                            executable_path=HERE/'chromium_capture.py',env=browser_env,
+                            args=['--disable-quic','--disable-background-networking','--disable-sync','--no-first-run','--force-webrtc-ip-handling-policy=disable_non_proxied_udp'])
         try:
-            ctx=b.new_context(viewport={'width':viewport[0],'height':viewport[1]},device_scale_factor=1,locale='en-US',timezone_id='UTC',color_scheme=theme,reduced_motion=reduced,service_workers='block',accept_downloads=False,permissions=[])
+            # Keep browser services outside the page proxy to avoid mixing their traffic with capture evidence.
+            ctx=b.new_context(viewport={'width':viewport[0],'height':viewport[1]},device_scale_factor=1,locale='en-US',timezone_id='UTC',color_scheme=theme,reduced_motion=reduced,service_workers='block',accept_downloads=False,permissions=[],proxy=proxy)
             blocked=[]; errors=[]; network=[]; request_count=0; started=time.monotonic()
             def record_blocked(u, kind, **detail):
                 if len(blocked) < 3000:
@@ -232,8 +236,8 @@ def browser_session(url,fixture,viewport,chromium,isolated,allow_local,allow_uns
                 try:
                     headers=r.request.all_headers()
                     credentialed=any(k.lower() in ('authorization','cookie','proxy-authorization') for k in headers)
-                    ok=not fixture and request_count<=3000 and time.monotonic()-started<180 and r.request.method in ('GET','HEAD') and not credentialed and safe_http(u,local,resolve=False) and (side!='replica' or origin(u)==local)
-                    if ok and side == 'source':
+                    ok=not fixture and request_count<=3000 and time.monotonic()-started<180 and r.request.method in ('GET','HEAD') and not credentialed and safe_http(u,local,resolve=False)
+                    if ok and side == 'source' and not reference_preview:
                         ok = source_origin(u) in allowed_origins
                 except Exception:ok=False
                 if ok:r.continue_()
@@ -278,8 +282,11 @@ def browser_session(url,fixture,viewport,chromium,isolated,allow_local,allow_uns
             cdp=ctx.new_cdp_session(page);cdp.send('DOM.enable');cdp.send('CSS.enable');headers={}
             cdp.on('CSS.styleSheetAdded',lambda e:headers.update({e['header']['styleSheetId']:e['header']}))
             def reset():
+                # Fragment-only navigation keeps the previous DOM and gives goto no response.
+                if fixture or page.url != 'about:blank':
+                    page.goto('about:blank')
                 if fixture:
-                    page.goto('about:blank');page.set_content(Path(fixture).read_text(encoding='utf-8'),wait_until='domcontentloaded',timeout=10000)
+                    page.set_content(Path(fixture).read_text(encoding='utf-8'),wait_until='domcontentloaded',timeout=10000)
                 else:
                     res=page.goto(url,wait_until='domcontentloaded');
                     if not res or not res.ok:raise RuntimeError(f'Navigation failed: {res.status if res else "no response"}')
@@ -411,6 +418,15 @@ def run_case(page,reset,c,folder,assets,view,side,fixture,base_url):
                 if c.get('motion') and c['motion']['after_step']==i:res['motion']=motion_capture(page,c['motion'],folder/'motion',side,t0)
                 if e:
                     row['observed']=assert_state(page,e,side,fixture,base_url)
+                    if e['kind'] in ('visible', 'hidden'):
+                        # A zero-size transition can satisfy visibility before the page commits its final DOM.
+                        page.wait_for_function("""() => new Promise(resolve =>
+                            requestAnimationFrame(() => requestAnimationFrame(() => resolve(
+                                !document.getAnimations().some(animation =>
+                                    animation instanceof CSSTransition && animation.playState === 'running')
+                            )))
+                        )""", timeout=2500)
+                        row['observed']=assert_state(page,e,side,fixture,base_url)
                     if e.get('changed') and pre is not None and pre==row['observed']['visible']:raise AssertionError('Expected visibility transition did not occur')
                 snap(page,folder,f'step-{i:02}',assets,view);row['status']='passed'
             except Exception as exc:row['error']=str(exc)[:600];break
@@ -432,9 +448,10 @@ def landmarks(page,root,assets,view,initial):
                 if loc:loc.hover(timeout=3000)
                 else:page.mouse.move(5,min(h-5,max(5,h//2)))
                 start=loc.evaluate('e=>e.scrollTop') if loc else page.evaluate('scrollY')
-                page.mouse.wheel(0,min(maxy, max(80,h//2)));page.wait_for_timeout(350)
+                direction = 1 if maxy - start >= start else -1
+                page.mouse.wheel(0,direction*min(maxy, max(80,h//2)));page.wait_for_timeout(350)
                 end=loc.evaluate('e=>e.scrollTop') if loc else page.evaluate('scrollY')
-                wheel_test={'before':start,'after':end,'progress':end>start}
+                wheel_test={'before':start,'after':end,'progress':direction*(end-start)>0}
                 if not wheel_test['progress']:limit=True
             except Exception as e:wheel_test={'progress':False,'error':str(e)[:200]};limit=True
         if len(positions)>max_steps:positions=positions[:max_steps-1]+[maxy];limit=True
@@ -448,30 +465,37 @@ def landmarks(page,root,assets,view,initial):
                 rows.append({'path':name,'root':sel,'requested':y,'actual':actual,'status':'captured','wheel_test':wheel_test if j==0 else None,'max_after':loc.evaluate('e=>e.scrollHeight-e.clientHeight') if loc else p['document'][1]-p['viewport'][1]})
                 if j==len(positions)-1 and rows[-1]['max_after']>actual+2:limit=True
             except Exception as e:rows.append({'root':sel,'requested':y,'status':'blocked','error':str(e)[:200]});break
-        try:
-            if loc:loc.evaluate('e=>e.scrollTo({top:0,behavior:"instant"})')
-            else:page.evaluate('()=>scrollTo({top:0,behavior:"instant"})')
-        except Exception:limit=True
+        if loc:
+            try:loc.evaluate('(e,y)=>e.scrollTo({top:y,behavior:"instant"})',t['top'])
+            except Exception:limit=True
+    try:
+        page.evaluate('([x,y])=>scrollTo({left:x,top:y,behavior:"instant"})',initial['windowScroll'])
+    except Exception:limit=True
     return rows,limit
 
 def capture(args):
     require_os_isolation(fixture=bool(args.fixture))
     fixture=fixture_path(args.fixture) if args.fixture else None
-    local=loopback_origin(args.url) if args.side=='replica' and not fixture else None
+    reference_preview = getattr(args, 'reference_preview', False)
+    local=loopback_origin(args.url) if (args.side=='replica' or reference_preview) and not fixture else None
+    if reference_preview and (fixture or args.side != 'source' or not local or local[0] != 'http'):
+        raise ValueError('--reference-preview requires --side source and a loopback HTTP URL')
     if args.allow_local and not local:raise ValueError('Local preview must use an explicit loopback origin')
     if not args.authorized or not safe_http(args.url,local,resolve=False):raise ValueError('Authorized HTTP(S) URL required')
-    if args.allow_origin and (fixture or args.side != 'source'):
+    if args.allow_origin and (fixture or args.side != 'source' or reference_preview):
         raise ValueError('--allow-origin applies only to live source capture')
-    allowed_origins = source_scope(args.url, args.allow_origin) if not fixture and args.side == 'source' else ()
+    allowed_origins = source_scope(args.url, args.allow_origin) if not fixture and args.side == 'source' and not reference_preview else ()
     spec=spec_validate(read(Path(args.spec))) if args.spec else {'cases':[]};views=view_map(args.views);root=fresh(args.out);assets=Assets(root)
     manifest={'schema':5,'side':args.side,'url':args.url,'fixture':bool(args.fixture),'strategy':args.strategy,'spec':spec,'spec_hash':sha(json.dumps(spec,sort_keys=True).encode()),'views':{},'status':'partial','authorization':args.authorized,'created':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())}
     if allowed_origins:
         manifest['source_origins'] = list(allowed_origins)
+    if reference_preview:
+        manifest['reference_preview'] = True
     write(root/'manifest.json',manifest);assets.save()
     for view,vp in views.items():
         folder=root/view;folder.mkdir();row={'status':'blocked','viewport':vp};manifest['views'][view]=row
         try:
-            with browser_session(args.url,fixture,vp,args.chromium,args.isolated_network,args.allow_local,args.allow_unsandboxed,args.side,assets,view,args.theme,args.reduced_motion,allowed_origins) as (page,cdp,headers,blocked,errors,reset,proxy,network,env):
+            with browser_session(args.url,fixture,vp,args.chromium,args.isolated_network,args.allow_local,args.allow_unsandboxed,args.side,assets,view,args.theme,args.reduced_motion,allowed_origins,reference_preview) as (page,cdp,headers,blocked,errors,reset,proxy,network,env):
                 row['environment']=env;initial=snap(page,folder,'initial',assets,view);row['warnings']=cdp_capture(page,cdp,headers,folder,assets,view)
                 row['observed_url']=initial['observedURL'];row['title']=initial['title']
                 if not args.fixture and re.search(r'^(access denied|just a moment|attention required|captcha|403 forbidden|429 too many requests|404 not found)',initial['title'],re.I):row['warnings'].append('Possible challenge/error page; verify source identity')

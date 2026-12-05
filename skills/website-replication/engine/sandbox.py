@@ -890,7 +890,7 @@ def _parse_preview_origin(url: str) -> tuple[str, tuple[str, str, int]]:
     from core import loopback_origin
     origin = loopback_origin(url)
     if not origin or origin[0] != 'http':
-        raise ValueError('Replica preview must be an explicit plain HTTP loopback URL')
+        raise ValueError('Preview must be an explicit plain HTTP loopback URL')
     return f'http://{urlsplit(url).netloc}', origin
 
 
@@ -910,6 +910,8 @@ def _capture_command(args, fixture: Path | None, spec: Path | None) -> list[str]
         command.extend(['--spec', '/run/forge-input/spec.json'])
     if args.allow_unsandboxed:
         command.append('--allow-unsandboxed')
+    if getattr(args, 'reference_preview', False):
+        command.append('--reference-preview')
     for origin in args.allow_origin:
         command.extend(['--allow-origin', origin])
     return command
@@ -1196,10 +1198,13 @@ def _capture_run(args) -> dict:
             from core import fixture_path
             fixture = fixture_path(args.fixture)
         local_origin, local_tuple, allowed_origins = '', None, ()
-        if args.allow_origin and (fixture or args.side != 'source'):
+        reference_preview = getattr(args, 'reference_preview', False)
+        if reference_preview and (fixture or args.side != 'source'):
+            raise ValueError('--reference-preview requires --side source and a loopback HTTP URL')
+        if args.allow_origin and (fixture or args.side != 'source' or reference_preview):
             raise ValueError('--allow-origin applies only to live source capture')
         if not fixture:
-            if args.side == 'source':
+            if args.side == 'source' and not reference_preview:
                 from egress import source_scope
                 if (profile.get('verification') or {}).get('source_egress') != SOURCE_EGRESS_PROFILE:
                     raise RuntimeError(f'BLOCKED: {SOURCE_EGRESS_BLOCKED}')

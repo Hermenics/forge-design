@@ -36,6 +36,8 @@ Import output is a static baseline, with `index.html`, CSS files as necessary, a
 
 Use `tests/fixtures/spec.json` as an executable example. Discovery can run without a spec; it cannot obtain a fidelity PASS. Final source and replica use the **same** JSON spec. The capture stores its SHA-256. Each case runs from a fresh document, not from a stale previous menu or form state.
 
+Visibility assertions take their screenshots after the browser has settled active CSS transitions and rechecked the expected state. An explicit motion sample still runs at its requested times before the settled checkpoint.
+
 ```json
 {
   "coverage": {
@@ -80,6 +82,8 @@ Use `motion_required:true` and `motion_cases:["case-id"]` in each relevant cover
 ## v5.1 sandbox contract
 
 The capture CLI uses a disposable managed container and accepts only `--sandbox required`. A local forwarder exposes one run-scoped proxy Unix socket inside the browser's `none` network namespace. Its proxy also uses `none` networking. Source requests cross a second Unix socket to a host broker which checks the exact declared origin, validates all DNS answers and dials only approved numeric addresses. Replica requests reach a separate host relay fixed to the exact HTTP loopback origin and port. Plain HTTP forwarding accepts GET/HEAD without bodies or credentials. HTTPS CONNECT remains a byte tunnel.
+
+`--side source --reference-preview` captures an authorized loopback reference through the same exact-origin relay. This scope retains source semantics and can verify navigation across local routes. It cannot be combined with `--fixture` or `--allow-origin`, and a route plan needs `"reference_preview": true` to aggregate it.
 
 `sandbox doctor` must pass on the current runtime profile. `sandbox setup` builds and locks the base-image digest, final image ID, dependency hash and build inputs before running `doctor`. A capture run verifies the lock and each created container's network/security/resource/mount/environment configuration, then destroys only resources labelled with its explicit Forge run ID. Optional observation specs must be single-link regular files of at most 1 MiB under the current project directory; symlinks and broad home-directory working paths are rejected. SIGINT/SIGTERM trigger synchronous cleanup; later `doctor`, `setup` or capture recovers abandoned runs after supervisor death. `--isolated-network` is deprecated and is never accepted as proof. Legacy `--allow-unsandboxed` is fixture-only and does not disable either container isolation or Chromium Sandbox.
 

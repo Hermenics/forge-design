@@ -1,5 +1,12 @@
 # Changelog
 
+## v5.1 observation and import fixes
+
+- Add a loopback reference mode for authorized local multi-route benchmarks, with an explicit evidence scope.
+- Preserve anchor scroll on return, reset through a blank document between cases, and sample visible or hidden checkpoints after CSS transitions settle.
+- Scope Chromium's proxy to the capture context and disable its address-bar AI eligibility probe while retaining Playwright's defaults.
+- Keep an intentional empty data favicon without reporting a missing asset.
+
 ## v5.1 hardening
 
 - Added an exact origin scope to the browser, proxy and a separate host egress broker. The source proxy now runs with runtime `none` networking.

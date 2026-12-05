@@ -259,6 +259,68 @@ time.sleep(600)
     def test_sigterm_cleans_the_active_run(self):
         self.assert_interrupted_run_is_cleaned(signal.SIGTERM)
 
+    def test_loopback_reference_captures_navigation_in_source_role(self):
+        if not self.doctor_report.get('supported'):
+            self.skipTest(f"NOT RUN: capture profile is blocked: {self.doctor_report.get('reason')}")
+
+        class ReferenceHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == '/note':
+                    body = b'<!doctype html><title>Note</title><main><h1>One note</h1></main>'
+                else:
+                    body = (b'<!doctype html><title>Notes</title><main style="min-height:1800px">'
+                            b'<a id="note" href="/note">One note</a></main><footer id="bottom">Archive</footer>')
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html; charset=utf-8')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), ReferenceHandler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with tempfile.TemporaryDirectory() as folder:
+                    work = Path(folder)
+                    out = work / 'capture'
+                    spec = {'cases': [{'id': 'open-link', 'views': ['desktop'], 'steps': [{
+                        'action': 'click', 'selector': '#note', 'read_only': True,
+                        'expect': {'kind': 'destination', 'value': '/note'},
+                    }]}]}
+                    (work / 'spec.json').write_text(json.dumps(spec))
+                    command = [
+                        sys.executable, str(ENGINE / 'forge.py'), 'capture', f'http://127.0.0.1:{server.server_port}/#bottom',
+                        '--side', 'source', '--strategy', 'independent', '--authorized', '--views', 'desktop',
+                        '--deadline', '45', '--spec', 'spec.json', '--out', str(out),
+                    ]
+                    rejected = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=20)
+                    self.assertEqual(rejected.returncode, 2, rejected.stdout + rejected.stderr)
+                    self.assertFalse(out.exists())
+                    captured = subprocess.run(command + ['--reference-preview'], cwd=work,
+                                              capture_output=True, text=True, timeout=60)
+                    self.assertEqual(captured.returncode, 0, captured.stdout + captured.stderr)
+                    manifest = json.loads((out / 'manifest.json').read_text())
+                    self.assertTrue(manifest['reference_preview'])
+                    self.assertEqual(manifest['side'], 'source')
+                    self.assertNotIn('source_origins', manifest)
+                    view = manifest['views']['desktop']
+                    self.assertFalse(view['coverage_limited'], view['landmarks'])
+                    self.assertEqual(view['blocked_requests'], [])
+                    self.assertEqual(view['proxy_failures'], [])
+                    before = json.loads((out / 'desktop' / 'initial' / 'state.json').read_text())
+                    restored = json.loads((out / 'desktop' / 'returned' / 'state.json').read_text())
+                    self.assertGreater(before['windowScroll'][1], 0)
+                    self.assertEqual(before['windowScroll'], restored['windowScroll'])
+                    case = view['cases'][0]
+                    self.assertEqual(case['status'], 'passed', case)
+                    self.assertEqual(case['steps'][0]['observed']['path'], '/note')
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+
     def test_sigint_cleans_the_active_run(self):
         self.assert_interrupted_run_is_cleaned(signal.SIGINT)
 

@@ -36,6 +36,8 @@ python engine/forge.py sandbox cleanup --run-id RUN_ID
 
 The capture command requires the sandbox automatically. `--isolated-network` is deprecated and never proves isolation. The legacy `--allow-unsandboxed` option is accepted only for a trusted offline fixture and does not disable Chromium's own sandbox.
 
+For an owned reference you serve locally, pass `--side source --reference-preview` and an explicit loopback HTTP URL. This uses the same exact-origin relay as replica capture and supports real navigation between local pages. The verifier labels the comparison as a loopback reference, and an aggregate plan must explicitly set `"reference_preview": true` for those reports.
+
 ## Supported environment
 
 Linux is the reference platform. Rootless Podman is preferred when its profile is enforceable. A local Docker Engine can be used only when its security profile, cgroup v2, real no-egress browser network, proxy path, preview relay, resource limits, and cleanup all pass `doctor`. In this revision the validated Docker Engine profile is homologated and capture is enabled there; rootless Podman 4.9.3 on the same host is blocked (unconfined LSM, no tmpfs inode quota), and Docker Desktop, macOS, Windows, rootless Docker and remote Docker contexts are not homologated. The current per-runtime result is recorded in [runtime compatibility](engine/RUNTIME-COMPATIBILITY.md).
