@@ -611,30 +611,42 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/forge-repo"
           base64 --decode <<'FORGE_RUNTIME_PATCH' | gzip -dc > "$RUNNER_TEMP/runtime-fixes.patch"
-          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
+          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
           FORGE_RUNTIME_PATCH
-          printf '%s  %s\n' '3475c9cc93838411004b4101924275dd07a7785b91f8ac813b0fb76b7191f817' "$RUNNER_TEMP/runtime-fixes.patch" | sha256sum --check
+          printf '%s  %s\n' '68f6f578ce9a1128d60665b36d1fae8a46927386249ba61b5d5c8c7d1f8f3338' "$RUNNER_TEMP/runtime-fixes.patch" | sha256sum --check
           git apply --check "$RUNNER_TEMP/runtime-fixes.patch"
           git apply "$RUNNER_TEMP/runtime-fixes.patch"
-          printf 'Runtime fixes from %s\n' 'd647c521aef3d782c0fcc802f05a37881387646f'
+          printf 'Runtime fixes from %s\n' '6201be335bfea8266c5730615d9409a985a1c209'
       - name: Build and probe Docker sandbox
         shell: bash
         run: |
@@ -644,6 +656,11 @@ jobs:
           docker info --format '{{.CgroupVersion}} {{json .SecurityOptions}}'
           sha256sum engine/seccomp-chromium.json
           "$RUNNER_TEMP/forge-venv/bin/python" engine/forge.py sandbox setup --runtime docker
+      - name: Diagnose host connectivity to the neutral source
+        if: failure()
+        shell: bash
+        run: |
+          curl --silent --show-error --head --max-time 12 --noproxy '*' --output /dev/null --write-out 'Host HTTP status %{http_code}\n' https://example.com/ || true
       - name: Run host and real-container regressions
         if: always()
         env:
