@@ -6,7 +6,7 @@ from urllib.parse import urlsplit, urljoin, urldefrag, unquote_to_bytes
 from collections import Counter
 from contextlib import contextmanager, nullcontext
 from forwarder import proxy_forwarder
-from egress import public_ip
+from egress import public_ip, source_origin, source_scope
 import tinycss2
 HERE=Path(__file__).resolve().parent
 VIEWS={'desktop':[1440,900],'mobile':[390,844],'tablet':[768,1024]}
@@ -192,8 +192,20 @@ class Assets:
         except Exception:self.fail.append({'url':'data:','reason':'data decode failed'})
     def save(self):write(self.root/'assets.json',{'records':self.records,'by_view':self.urls,'failures':self.fail,'bytes':self.total})
 
+def _blocked_origin(url):
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme not in ('http', 'https', 'ws', 'wss') or not parsed.hostname:
+            return '<invalid-target>'
+        host = f'[{parsed.hostname}]' if ':' in parsed.hostname else parsed.hostname
+        port = f':{parsed.port}' if parsed.port is not None else ''
+        return f'{parsed.scheme}://{host}{port}'[:300]
+    except ValueError:
+        return '<invalid-target>'
+
+
 @contextmanager
-def browser_session(url,fixture,viewport,chromium,isolated,allow_local,allow_unsandboxed,side,assets,view,theme='light',reduced='no-preference'):
+def browser_session(url,fixture,viewport,chromium,isolated,allow_local,allow_unsandboxed,side,assets,view,theme='light',reduced='no-preference',allowed_origins=()):
     """The browser has no network interface; only its fixed local-to-Unix proxy bridge is reachable."""
     require_os_isolation(fixture=bool(fixture))
     from playwright.sync_api import sync_playwright
@@ -210,6 +222,10 @@ def browser_session(url,fixture,viewport,chromium,isolated,allow_local,allow_uns
         try:
             ctx=b.new_context(viewport={'width':viewport[0],'height':viewport[1]},device_scale_factor=1,locale='en-US',timezone_id='UTC',color_scheme=theme,reduced_motion=reduced,service_workers='block',accept_downloads=False,permissions=[])
             blocked=[]; errors=[]; network=[]; request_count=0; started=time.monotonic()
+            def record_blocked(u, kind, **detail):
+                if len(blocked) < 3000:
+                    blocked.append({'url': _blocked_origin(u), 'type': kind, **detail})
+
             def route(r):
                 nonlocal request_count
                 request_count+=1;u=r.request.url
@@ -217,18 +233,28 @@ def browser_session(url,fixture,viewport,chromium,isolated,allow_local,allow_uns
                     headers=r.request.all_headers()
                     credentialed=any(k.lower() in ('authorization','cookie','proxy-authorization') for k in headers)
                     ok=not fixture and request_count<=3000 and time.monotonic()-started<180 and r.request.method in ('GET','HEAD') and not credentialed and safe_http(u,local,resolve=False) and (side!='replica' or origin(u)==local)
+                    if ok and side == 'source':
+                        ok = source_origin(u) in allowed_origins
                 except Exception:ok=False
                 if ok:r.continue_()
-                else:blocked.append({'url':u[:300],'method':r.request.method,'type':r.request.resource_type});r.abort()
+                else:
+                    record_blocked(u, r.request.resource_type, method=r.request.method)
+                    r.abort()
             ctx.route('**/*',route)
             def block_socket(ws):
                 # The sync close() call deadlocks inside a WebSocket route handler because the
                 # handler runs on the event loop; the route never connects to a server either way.
-                blocked.append({'url':ws.url[:300],'type':'websocket'})
+                record_blocked(ws.url, 'websocket')
+                def close_done(task):
+                    if len(errors) < 3000 and (task.cancelled() or task.exception() is not None):
+                        errors.append('Blocked WebSocket could not be closed by Playwright')
                 try:
-                    impl=getattr(ws,'_impl_obj',None)
-                    if impl is not None:asyncio.get_running_loop().create_task(impl.close(1008,'WebSockets are disabled'))
-                except Exception:pass
+                    loop = asyncio.get_running_loop()
+                    task = loop.create_task(ws._impl_obj.close(1008, 'WebSockets are disabled'))
+                    task.add_done_callback(close_done)
+                except (AttributeError, RuntimeError, TypeError):
+                    if len(errors) < 3000:
+                        errors.append('Blocked WebSocket has no compatible Playwright close handler')
             ctx.route_web_socket('**/*',block_socket)
             page=ctx.new_page();page.set_default_timeout(4000);page.set_default_navigation_timeout(15000)
             ctx.on('page',lambda p:p.close() if p!=page else None)
@@ -434,13 +460,18 @@ def capture(args):
     local=loopback_origin(args.url) if args.side=='replica' and not fixture else None
     if args.allow_local and not local:raise ValueError('Local preview must use an explicit loopback origin')
     if not args.authorized or not safe_http(args.url,local,resolve=False):raise ValueError('Authorized HTTP(S) URL required')
+    if args.allow_origin and (fixture or args.side != 'source'):
+        raise ValueError('--allow-origin applies only to live source capture')
+    allowed_origins = source_scope(args.url, args.allow_origin) if not fixture and args.side == 'source' else ()
     spec=spec_validate(read(Path(args.spec))) if args.spec else {'cases':[]};views=view_map(args.views);root=fresh(args.out);assets=Assets(root)
     manifest={'schema':5,'side':args.side,'url':args.url,'fixture':bool(args.fixture),'strategy':args.strategy,'spec':spec,'spec_hash':sha(json.dumps(spec,sort_keys=True).encode()),'views':{},'status':'partial','authorization':args.authorized,'created':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())}
+    if allowed_origins:
+        manifest['source_origins'] = list(allowed_origins)
     write(root/'manifest.json',manifest);assets.save()
     for view,vp in views.items():
         folder=root/view;folder.mkdir();row={'status':'blocked','viewport':vp};manifest['views'][view]=row
         try:
-            with browser_session(args.url,fixture,vp,args.chromium,args.isolated_network,args.allow_local,args.allow_unsandboxed,args.side,assets,view,args.theme,args.reduced_motion) as (page,cdp,headers,blocked,errors,reset,proxy,network,env):
+            with browser_session(args.url,fixture,vp,args.chromium,args.isolated_network,args.allow_local,args.allow_unsandboxed,args.side,assets,view,args.theme,args.reduced_motion,allowed_origins) as (page,cdp,headers,blocked,errors,reset,proxy,network,env):
                 row['environment']=env;initial=snap(page,folder,'initial',assets,view);row['warnings']=cdp_capture(page,cdp,headers,folder,assets,view)
                 row['observed_url']=initial['observedURL'];row['title']=initial['title']
                 if not args.fixture and re.search(r'^(access denied|just a moment|attention required|captcha|403 forbidden|429 too many requests|404 not found)',initial['title'],re.I):row['warnings'].append('Possible challenge/error page; verify source identity')

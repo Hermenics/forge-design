@@ -3,10 +3,9 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
-import os
 from urllib.parse import urlsplit
 
-from egress import ProxyServer
+from egress import ProxyServer, source_scope
 
 
 def local_origin(value):
@@ -36,15 +35,26 @@ def main():
     parser.add_argument('--audit', required=True)
     parser.add_argument('--policy', choices=('source', 'replica'), required=True)
     parser.add_argument('--origin')
+    parser.add_argument('--source-origin', action='append', default=[])
     parser.add_argument('--preview-socket')
+    parser.add_argument('--broker-socket')
     args = parser.parse_args()
     replica = args.policy == 'replica'
     if replica and (not args.origin or not args.preview_socket):
         parser.error('replica policy requires an exact origin and preview relay socket')
     if not replica and (args.origin or args.preview_socket):
         parser.error('source policy cannot use a local preview relay')
+    if replica and (args.source_origin or args.broker_socket):
+        parser.error('replica policy cannot specify a source origin or broker')
+    if not replica and (not args.source_origin or not args.broker_socket):
+        parser.error('source policy requires reviewed origins and an independent broker socket')
     local = local_origin(args.origin) if replica else None
-    server = ProxyServer(local, replica, args.socket, args.preview_socket, args.audit)
+    try:
+        allowed = source_scope(args.source_origin[0], args.source_origin[1:]) if not replica else None
+    except ValueError as exc:
+        parser.error(str(exc))
+    server = ProxyServer(local, replica, args.socket, args.preview_socket, args.audit,
+                         allowed_origins=allowed, broker_socket=args.broker_socket)
     try:
         server.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:

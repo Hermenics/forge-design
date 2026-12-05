@@ -10,6 +10,10 @@ import re
 
 MAX_CONNECTION_BYTES=64*1024**2; MAX_RUN_BYTES=256*1024**2
 SPECIAL_USE = tuple(ipaddress.ip_network(value) for value in ('192.0.0.0/24','192.88.99.0/24'))
+DEFAULT_PORTS = {'http': 80, 'https': 443}
+MAX_SOURCE_ORIGINS = 64
+BROKER_ALLOWED = b'\x00'
+BROKER_DENIED = b'\x01'
 
 def _checked_ip(raw):
     if not isinstance(raw,str) or '%' in raw:raise ValueError('IPv6 zone identifiers are blocked')
@@ -23,6 +27,41 @@ def public_ip(ip):
         if ip.ipv4_mapped:ip=ip.ipv4_mapped
     return (ip.is_global and not (ip.is_private or ip.is_reserved or ip.is_loopback or ip.is_link_local
             or ip.is_multicast or ip.is_unspecified) and not any(ip in network for network in SPECIAL_USE))
+
+def source_origin(url, *, origin_only=False):
+    """Normalize an exact HTTP(S) origin, without DNS or suffix matching."""
+    if any(ord(char) <= 32 or ord(char) == 127 for char in url) or '\\' in url:
+        raise ValueError('Invalid character in source URL')
+    parsed = urlsplit(url)
+    scheme, host = parsed.scheme, parsed.hostname
+    if scheme not in DEFAULT_PORTS or not host or '@' in parsed.netloc or '%' in host:
+        raise ValueError('Expected an HTTP(S) source URL without credentials or IPv6 zones')
+    if origin_only and (parsed.path not in ('', '/') or '?' in url or '#' in url):
+        raise ValueError('Additional origins cannot contain paths, queries or fragments')
+    if parsed.netloc.endswith(':'):
+        raise ValueError('Empty source port')
+    port = parsed.port if parsed.port is not None else DEFAULT_PORTS[scheme]
+    if port != DEFAULT_PORTS[scheme]:
+        raise ValueError('Source origins require the default HTTP or HTTPS port')
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        labels = host.split('.')
+        if (len(host) > 253 or len(labels) < 2 or labels[-1].isdigit()
+                or any(not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label) for label in labels)
+                or host == 'localhost.localdomain' or host.endswith('.local')):
+            raise ValueError('Source host must be a public IP or a fully qualified ASCII hostname')
+    else:
+        if not public_ip(ip):
+            raise ValueError('Nonpublic source origin')
+        host = ip.compressed
+    authority = f'[{host}]' if ':' in host else host
+    return f'{scheme}://{authority}'
+
+def source_scope(url, additional=()):
+    if len(additional) >= MAX_SOURCE_ORIGINS:
+        raise ValueError(f'At most {MAX_SOURCE_ORIGINS} source origins are supported')
+    return tuple(dict.fromkeys((source_origin(url), *(source_origin(item, origin_only=True) for item in additional))))
 
 def endpoints(host,port,local=None,replica=False,resolver=socket.getaddrinfo):
     if not host or not 1<=port<=65535:raise ValueError('Invalid destination')
@@ -44,6 +83,34 @@ def endpoints(host,port,local=None,replica=False,resolver=socket.getaddrinfo):
         ips.add(ip.compressed)
     if not ips:raise ValueError('No DNS answer')
     return sorted(ips,key=lambda x:':' in x)
+
+def connect_numeric(addresses, port):
+    for address in addresses:
+        ip = ipaddress.ip_address(address)
+        try:
+            stream = socket.socket(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, socket.SOCK_STREAM)
+        except OSError:
+            continue
+        try:
+            stream.settimeout(10)
+            stream.connect((ip.compressed, port))
+            return stream
+        except OSError:
+            stream.close()
+    raise OSError('All approved endpoints failed')
+
+def broker_connect(path, origin):
+    stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        stream.settimeout(10)
+        stream.connect(path)
+        stream.sendall(origin.encode('ascii') + b'\n')
+        if stream.recv(1) != BROKER_ALLOWED:
+            raise OSError('Source egress broker denied the connection')
+        return stream
+    except BaseException:
+        stream.close()
+        raise
 
 def connect_authority(value):
     if not isinstance(value,str) or not value or any(ord(ch)<33 or ord(ch)>126 for ch in value):raise ValueError('Invalid CONNECT authority')
@@ -101,7 +168,14 @@ class _StrictHandler(http.server.BaseHTTPRequestHandler):
 
 class ProxyServer(socketserver.ThreadingMixIn,_StrictHTTPServer):
     daemon_threads=True;allow_reuse_address=False;request_queue_size=32
-    def __init__(self,local,replica,unix_path=None,preview_socket=None,audit_path=None):
+    def __init__(self,local,replica,unix_path=None,preview_socket=None,audit_path=None,*,allowed_origins=None,
+                 broker_socket=None):
+        if unix_path and not replica and not allowed_origins:
+            raise ValueError('Source proxy requires an explicit origin scope')
+        if unix_path and not replica and not broker_socket:
+            raise ValueError('Source proxy requires an independent egress broker')
+        self.allowed_origins = frozenset(allowed_origins) if allowed_origins is not None else None
+        self.broker_socket = broker_socket
         self.local=local;self.replica=replica;self.preview_socket=preview_socket;self.audit_path=audit_path
         self.failures=[];self.total=0;self.lock=threading.Lock();self.active=threading.BoundedSemaphore(24)
         self.unix_path=bool(unix_path)
@@ -134,7 +208,15 @@ class Handler(_StrictHandler):
     protocol_version='HTTP/1.1'
     def log_message(self,*args):pass
     def setup(self):super().setup();self.connection.settimeout(10)
-    def connect_upstream(self,host,port):
+    def check_source_scope(self, url):
+        allowed = self.server.allowed_origins
+        if allowed is not None:
+            origin = source_origin(url)
+            if origin not in allowed:
+                raise ValueError('Destination is outside the reviewed source origin scope')
+            return origin
+        return None
+    def connect_upstream(self,host,port,*,origin=None):
         local = self.server.local
         local_match = bool(local and (host.lower().rstrip('.'),port)==(local[1].lower().rstrip('.'),local[2]))
         if self.server.replica and self.server.unix_path:
@@ -143,15 +225,9 @@ class Handler(_StrictHandler):
             up=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);up.settimeout(10)
             try:up.connect(self.server.preview_socket);return up
             except OSError:up.close();raise
-        errors=[]
-        for ip in endpoints(host,port,self.server.local,self.server.replica):
-            try:
-                # A numeric IP is used, never resolve host again after policy validation.
-                addr=ipaddress.ip_address(ip.split('%')[0]);s=socket.socket(socket.AF_INET6 if addr.version==6 else socket.AF_INET,socket.SOCK_STREAM);s.settimeout(10)
-                try:s.connect((ip,port));return s
-                except OSError:s.close();raise
-            except OSError as e:errors.append(str(e))
-        raise OSError('All approved endpoints failed: '+'; '.join(errors))
+        if self.server.unix_path:
+            return broker_connect(self.server.broker_socket, origin)
+        return connect_numeric(endpoints(host,port,local,self.server.replica),port)
     def audit_target(self):
         if self.command=='CONNECT':
             match=re.fullmatch(r'(?:\[([0-9A-Fa-f:.]+)\]|([A-Za-z0-9.-]+)):(\d{1,5})',self.path)
@@ -179,7 +255,8 @@ class Handler(_StrictHandler):
                 expected=f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
                 supplied=self.headers.get('Host')
                 if supplied is not None and supplied.casefold()!=expected.casefold():raise ValueError('CONNECT Host does not match authority')
-                up=self.connect_upstream(host,port);self.send_response(200,'Connection established');self.end_headers();sent=True
+                origin=self.check_source_scope(f'https://{expected}')
+                up=self.connect_upstream(host,port,origin=origin);self.send_response(200,'Connection established');self.end_headers();sent=True
             else:
                 if self.command not in ('GET','HEAD'):raise ValueError('Method blocked')
                 u=urlsplit(self.path)
@@ -195,7 +272,8 @@ class Handler(_StrictHandler):
                     local_host=u.hostname.lower().rstrip('.') in ('localhost.localdomain',) or u.hostname.lower().endswith('.local')
                 target_local=bool(self.server.local and (u.scheme,u.hostname.lower().rstrip('.'),port)==(self.server.local[0],self.server.local[1].lower().rstrip('.'),self.server.local[2]) and local_host)
                 if local_host and not target_local:raise ValueError('Local hostname blocked')
-                up=self.connect_upstream(u.hostname,port);path=(u.path or '/')+('?' +u.query if u.query else '');host=u.netloc
+                origin=self.check_source_scope(self.path)
+                up=self.connect_upstream(u.hostname,port,origin=origin);path=(u.path or '/')+('?' +u.query if u.query else '');host=u.netloc
                 deny={'host','connection','proxy-connection','proxy-authorization','keep-alive','te','trailer','transfer-encoding','upgrade','authorization','cookie','referer'}|{x.strip().lower() for x in self.headers.get('Connection','').split(',')}
                 lines=[f'{self.command} {path} HTTP/1.1',f'Host: {host}','Connection: close']+[f'{k}: {v}' for k,v in self.headers.items() if k.lower() not in deny];up.sendall(('\r\n'.join(lines)+'\r\n\r\n').encode('latin-1'));sent=True
             count=0;last=time.monotonic();start=last;sockets=[up,self.connection] if tunnel else [up]
@@ -221,7 +299,7 @@ class Handler(_StrictHandler):
     def do_HEAD(self):self.run_proxy(False)
 
 @contextmanager
-def egress(local=None,replica=False,unix_path=None,preview_socket=None,audit_path=None):
-    s=ProxyServer(local,replica,unix_path,preview_socket,audit_path);t=threading.Thread(target=s.serve_forever,daemon=True);t.start()
+def egress(local=None,replica=False,unix_path=None,preview_socket=None,audit_path=None,*,allowed_origins=None):
+    s=ProxyServer(local,replica,unix_path,preview_socket,audit_path,allowed_origins=allowed_origins);t=threading.Thread(target=s.serve_forever,daemon=True);t.start()
     try:yield s
     finally:s.shutdown();s.server_close();t.join(timeout=2)

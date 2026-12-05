@@ -1,6 +1,6 @@
 # Website Replication v5.1 test report
 
-**Overall: COMPLETE for the Docker Engine profile on the validation host.** `doctor` returns `status: OK`, the real-container integration module passes, a live authorized capture completed end to end through the sandbox, and the v5 regression suite is green. Rootless Podman, Docker Desktop, macOS, Windows and rootless/remote Docker remain **NOT HOMOLOGATED**, and this report says so explicitly.
+This report covers the historical Docker Engine validation at `299cf44107acd1adc0c99b977ecc86fbadb8fdeb`. The [current runtime audit checkpoint](../../../evaluations/website-replication/004-runtime-verification.md) records results for the hardened engine and remaining phase work.
 
 ## Validation host
 
@@ -24,7 +24,7 @@
 | Host suite, `python -m unittest discover -s tests -p 'test_*.py'` (with `FORGE_TEST_RUNTIME=docker`) | **62 passed, 0 failed** in ~31 s, including the six real-container integration tests. |
 | Locked image, `--network none`, `--read-only`, non-root, `cap-drop ALL` | **56 passed, 1 skipped**; the skip is the runtime integration class because Docker is intentionally unavailable inside that container. |
 | Live source capture of `https://example.com/` through the sandbox | **captured**; 15 evidence files, 246,092 bytes, 2.62 s, `transport: unix-egress-proxy`, 2 network metadata records, 0 blocked, 0 page errors. |
-| `python engine/forge.py sandbox inspect --runtime docker` after runs | **OK**; zero Forge containers or networks left behind. |
+| `python engine/forge.py sandbox inspect --runtime docker` after runs | **OK**; zero managed Forge containers in the inventory. |
 | Capture gate with the legacy flags | **Blocked as intended**; no output directory created, `--isolated-network` had no effect. |
 | Python syntax compilation of all engine/test modules | **Passed**. |
 
@@ -47,7 +47,7 @@ Through the proxy: a credential-free `HEAD https://example.com/` succeeds; priva
 
 - **WebSocket route deadlock (critical).** Calling the synchronous `WebSocketRoute.close()` inside a WebSocket route handler blocks the Playwright event loop, so any page containing a WebSocket hung until the run deadline. The handler now records the attempt and closes the socket through the event loop; the regression is covered by the real integration test above.
 - **Isolation gate ordering.** `browser_session` imported Playwright before checking the supervisor gate, so a direct call on a host without Playwright raised `ModuleNotFoundError` instead of the required `BLOCKED` error.
-- **Chromium sandbox under the runtime's default seccomp.** The default profile blocks Chromium's user-namespace sandbox setup; a pinned default-deny `seccomp-chromium.json` now permits exactly the sandbox's namespace/`chroot` syscalls while capabilities stay empty.
+- **Chromium sandbox under the runtime's default seccomp.** The default profile blocked Chromium's user-namespace setup. The pinned historical profile enabled startup with empty capabilities and contained additional broad syscall allowances. See the [seccomp audit](../../../evaluations/website-replication/003-seccomp-candidate.md).
 - Image/build-input lock now includes the seccomp profile; Podman-specific inspection (log driver, capability and ulimit formats) and `nr_inodes` rejection are handled without being silently treated as success.
 
 ## Reproduction

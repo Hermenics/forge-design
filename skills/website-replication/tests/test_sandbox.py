@@ -1,31 +1,183 @@
+import hashlib
+import io
 import json
 import os
+import signal
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'engine'))
 import sandbox
 import sandbox_probe
 
 
+class EvidenceTransferTests(unittest.TestCase):
+    def test_publication_never_replaces_an_empty_output_directory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stage = Path(folder) / 'stage'
+            stage.mkdir()
+            output = Path(folder) / 'output'
+            output.mkdir()
+            original = output.stat()
+            with self.assertRaises(FileExistsError):
+                sandbox._publish_evidence(stage, output)
+            self.assertEqual(output.stat().st_ino, original.st_ino)
+            self.assertTrue(stage.is_dir())
+
+    def test_valid_stream_is_acknowledged_only_once(self):
+        manifest = b'{}'
+        entry = dict(path='manifest.json', size=len(manifest), sha256=hashlib.sha256(manifest).hexdigest())
+        with tempfile.TemporaryDirectory() as folder:
+            server = self.receiver(folder)
+            first = self.transfer(server, entry, manifest, terminal=True)
+            second = self.transfer(server, entry, manifest, terminal=True)
+            first.sendall.assert_called_once_with(b'\x00')
+            second.recv.assert_not_called()
+            self.assertTrue(server.received.is_set())
+            self.assertEqual((server.count, server.total), (1, len(manifest)))
+            self.assertEqual((server.stage / 'manifest.json').read_bytes(), manifest)
+
+    def test_malformed_or_truncated_stream_never_sets_received(self):
+        manifest = b'{}'
+        entry = dict(path='manifest.json', size=len(manifest), sha256=hashlib.sha256(manifest).hexdigest())
+        for header, body, reason in (
+            ([], b'', 'must be an object'),
+            (entry, b'{', 'ended unexpectedly'),
+            ({**entry, 'sha256': '0' * 64}, manifest, 'digest mismatch'),
+        ):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as folder:
+                server = self.receiver(folder)
+                request = self.transfer(server, header, body)
+                request.sendall.assert_called_once_with(b'\x01')
+                self.assertFalse(server.received.is_set())
+                self.assertIn(reason, server.error)
+
+    def test_evidence_directories_use_the_entry_budget(self):
+        manifest = b'{}'
+        entry = dict(path='desktop/initial/state.json', size=len(manifest), sha256=hashlib.sha256(manifest).hexdigest())
+        with tempfile.TemporaryDirectory() as folder, patch.object(sandbox, 'EVIDENCE_MAX_ENTRIES', 2):
+            server = self.receiver(folder)
+            request = self.transfer(server, entry, manifest, terminal=True)
+            request.sendall.assert_called_once_with(b'\x01')
+            self.assertIn('exceeded sandbox limits', server.error)
+            self.assertFalse((server.stage / 'desktop' / 'initial').exists())
+
+    def test_evidence_transfer_has_an_absolute_deadline(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(sandbox.time, 'monotonic', side_effect=(0, 31)):
+            server = self.receiver(folder)
+            request = self.transfer(server, {}, b'')
+            request.recv.assert_not_called()
+            self.assertIn('exceeded its deadline', server.error)
+
+    def test_stopping_sink_releases_active_connection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'evidence.sock'
+            sink = sandbox._EvidenceSink(path, Path(folder), 30)
+            active = threading.Event()
+            read = sandbox._EvidenceSinkHandler._read
+
+            def read_started(handler, count):
+                active.set()
+                return read(handler, count)
+
+            with patch.object(sandbox._EvidenceSinkHandler, '_read', read_started):
+                listener = threading.Thread(target=sink.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+                listener.start()
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    try:
+                        client.settimeout(2)
+                        client.connect(str(path))
+                        self.assertTrue(active.wait(2))
+                        sink.stop_receiving()
+                        self.assertEqual(client.recv(1), b'')
+                    finally:
+                        client.close()
+                        sandbox._close_service(sink, listener)
+                listener.join(2)
+                self.assertFalse(listener.is_alive())
+
+    def test_audit_failure_leaves_output_unpublished(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            stage, output, audit = root / 'stage', root / 'output', root / 'audit.jsonl'
+            stage.mkdir()
+            (stage / 'manifest.json').write_text('{"views":{"desktop":{}}}')
+            audit.write_text('{"blocked":"test"}')
+            with self.assertRaisesRegex(RuntimeError, 'Could not read complete proxy audit evidence'):
+                sandbox._finalize_evidence(stage, output, audit)
+            self.assertTrue(stage.is_dir())
+            self.assertFalse(output.exists())
+            audit.write_text('{"blocked":"test"}\n')
+            sandbox._finalize_evidence(stage, output, audit)
+            from core import integrity
+            self.assertTrue(integrity(output))
+            view = json.loads((output / 'manifest.json').read_text())['views']['desktop']
+            self.assertEqual(view['proxy_failures'], [{'blocked': 'test'}])
+
+    @staticmethod
+    def receiver(folder):
+        return SimpleNamespace(stage=Path(folder), attempted=False, error='', received=threading.Event(),
+                               transfer_timeout=30)
+
+    @staticmethod
+    def transfer(server, entry, data, *, terminal=False):
+        header = json.dumps(entry).encode()
+        stream = io.BytesIO(sandbox.EVIDENCE_MAGIC + struct.pack('!I', len(header)) + header + data
+                            + (struct.pack('!I', 0) if terminal else b''))
+        request = Mock()
+        request.recv.side_effect = stream.read
+        sandbox._EvidenceSinkHandler(request, None, server)
+        return request
+
+
 class RuntimeTests(unittest.TestCase):
     def test_chromium_seccomp_keeps_default_deny_and_sandbox_namespace_syscalls(self):
         profile = json.loads((sandbox.ENGINE / 'seccomp-chromium.json').read_text())
         self.assertEqual(profile['defaultAction'], 'SCMP_ACT_ERRNO')
-        chroot_rules = [rule for rule in profile['syscalls'] if 'chroot' in rule.get('names', [])]
+        self.assertEqual(profile['defaultErrnoRet'], 38)
+        rules = profile['syscalls']
+        allow = [rule for rule in rules if rule['action'] == 'SCMP_ACT_ALLOW']
+        chroot_rules = [rule for rule in allow if 'chroot' in rule['names']]
         self.assertEqual(len(chroot_rules), 1)
-        self.assertEqual(chroot_rules[0]['action'], 'SCMP_ACT_ALLOW')
         self.assertEqual(chroot_rules[0].get('includes'), {})
-        self.assertTrue(any('unshare' in rule.get('names', []) and rule['action'] == 'SCMP_ACT_ALLOW'
-                            for rule in profile['syscalls']))
-        self.assertTrue(any({'clone', 'clone3', 'unshare'} <= set(rule.get('names', []))
-                            and rule['action'] == 'SCMP_ACT_ALLOW'
-                            for rule in profile['syscalls']))
+
+        other_namespaces = 0x00020000 | 0x02000000 | 0x04000000 | 0x08000000
+        clone_rules = [rule for rule in allow if 'clone' in rule['names']]
+        self.assertEqual(len(clone_rules), 2)
+        s390 = {'arches': ['s390', 's390x']}
+        for index, rule in enumerate(sorted(clone_rules, key=lambda row: row['args'][0]['index'])):
+            self.assertEqual(rule['args'], [
+                {'index': index, 'value': other_namespaces, 'valueTwo': 0, 'op': 'SCMP_CMP_MASKED_EQ'},
+            ])
+            self.assertEqual(rule['includes'], s390 if index else {})
+            self.assertEqual(rule['excludes'], {} if index else s390)
+
+        unshare_rules = [rule['args'] for rule in allow if 'unshare' in rule['names']]
+        self.assertEqual(unshare_rules, [[
+            {'index': 0, 'value': 0x10000000, 'valueTwo': 0, 'op': 'SCMP_CMP_EQ'},
+        ]])
+        clone3_rules = [rule for rule in rules if 'clone3' in rule['names']]
+        self.assertEqual([(rule['action'], rule['errnoRet']) for rule in clone3_rules],
+                         [('SCMP_ACT_ERRNO', 38)])
+
+    def test_chromium_seccomp_denies_unneeded_namespace_and_process_operations(self):
+        profile = json.loads((sandbox.ENGINE / 'seccomp-chromium.json').read_text())
+        allowed = [rule for rule in profile['syscalls'] if rule['action'] == 'SCMP_ACT_ALLOW']
+        names = {name for rule in allowed for name in rule['names']}
+        denied = {'mount', 'umount', 'umount2', 'pivot_root', 'fsopen', 'fsconfig', 'fsmount', 'fspick',
+                  'mount_setattr', 'open_tree', 'move_mount', 'ptrace', 'process_vm_readv',
+                  'process_vm_writev', 'pidfd_getfd', 'reboot', 'syslog'}
+        self.assertTrue(denied.isdisjoint(names), denied & names)
+        setns_rules = [rule for rule in allowed if 'setns' in rule['names']]
+        self.assertEqual([rule['includes'] for rule in setns_rules], [{'caps': ['CAP_SYS_ADMIN']}])
 
     def test_seccomp_inspection_accepts_docker_inline_json_and_podman_path_only(self):
         profile = json.loads((sandbox.ENGINE / 'seccomp-chromium.json').read_text())
@@ -40,6 +192,7 @@ class RuntimeTests(unittest.TestCase):
         info = {
             'SecurityOptions': ['name=seccomp,profile=default', 'name=apparmor'],
             'CgroupVersion': '2',
+            'ID': 'local-test-daemon',
         }
 
         def run(runtime, args, **kwargs):
@@ -81,6 +234,15 @@ class RuntimeTests(unittest.TestCase):
 
         self.assertFalse(report['eligible'])
         self.assertEqual(report['mode'], 'root-user')
+
+    def test_remote_docker_host_override_is_rejected_before_runtime_contact(self):
+        with patch.dict(os.environ, {'DOCKER_HOST': 'tcp://remote.example:2376'}, clear=True), \
+                patch.object(sandbox.shutil, 'which', return_value='/usr/bin/docker'), \
+                patch.object(sandbox, '_run') as run:
+            report = sandbox._runtime_info('docker')
+        self.assertFalse(report['eligible'])
+        self.assertIn('Remote Docker contexts', report['reason'])
+        run.assert_not_called()
 
     def test_eligible_rootless_podman_precedes_an_existing_docker_profile(self):
         path = {'podman': Path('/missing/podman-profile'), 'docker': Path('/locked/docker-profile')}
@@ -124,6 +286,8 @@ class RuntimeTests(unittest.TestCase):
         mounts = [args[index + 1] for index, value in enumerate(args[:-1]) if value == '--mount']
         self.assertEqual(mounts, [f'type=bind,source={sandbox.ENGINE},target=/opt/forge/engine,readonly'])
         self.assertFalse(any('docker.sock' in value for value in args))
+        self.assertEqual(args[-7:], ['--entrypoint', '/usr/bin/timeout', 'sha256:' + 'a' * 64,
+                                     '--signal=KILL', '90', 'python3', 'forge.py'])
 
     def test_podman_args_use_supported_tmpfs_flags_and_locked_chromium_seccomp(self):
         args = sandbox._create_args('podman', 'test-run', 'browser', 'sha256:' + 'a' * 64,
@@ -168,10 +332,21 @@ class RuntimeTests(unittest.TestCase):
             sandbox._record_verification('docker', profile, info, True)
             saved = sandbox._read_json(sandbox._profile_path('docker'))
             self.assertTrue(sandbox._verification_current(saved, info))
+            with patch.object(sandbox, '_engine_hash', return_value='different-engine'):
+                self.assertFalse(sandbox._verification_current(saved, info))
             self.assertFalse(sandbox._verification_current(saved, {**info, 'version': '29.1.1'}))
             sandbox._record_verification('docker', saved, info, False)
             self.assertFalse(sandbox._verification_current(
                 sandbox._read_json(sandbox._profile_path('docker')), info))
+
+    def test_worker_deadline_bounds_and_normal_exit(self):
+        short = sandbox._bounded_command(['/usr/bin/true'], 1)
+        slow = sandbox._bounded_command(['/usr/bin/sleep', '10'], 1)
+        self.assertEqual(subprocess.run(short, timeout=4, check=False).returncode, 0)
+        self.assertEqual(subprocess.run(slow, timeout=4, check=False).returncode, -signal.SIGKILL)
+        for seconds in (0, True, 7200 + sandbox.PROXY_STARTUP_GRACE + 1):
+            with self.subTest(seconds=seconds), self.assertRaises(ValueError):
+                sandbox._bounded_command(['true'], seconds)
 
     def test_state_directory_rejects_a_symlink_in_the_forge_path(self):
         with tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as target, \
@@ -181,6 +356,62 @@ class RuntimeTests(unittest.TestCase):
             (forge / 'website-replication').symlink_to(target, target_is_directory=True)
             with self.assertRaises(PermissionError):
                 sandbox._state_dir()
+
+    def test_new_run_creates_and_cleans_its_workspace_on_a_fresh_install(self):
+        with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, {'XDG_STATE_HOME': state}):
+            run_id, work = sandbox._new_run('docker', 'unit-')
+            root = sandbox._state_dir()
+            record = root / 'runs' / f'{run_id}.json'
+            try:
+                self.assertEqual(work, root / 'work' / run_id)
+                self.assertTrue(work.is_dir())
+                run = sandbox._read_json(record)
+                self.assertEqual(run['run_id'], run_id)
+                self.assertTrue(Path(run['short_dir']).is_dir())
+            finally:
+                sandbox._remove_run_files(run_id)
+            self.assertFalse(record.exists())
+            self.assertFalse(work.exists())
+            self.assertTrue((root / 'runs').is_dir())
+            self.assertTrue((root / 'work').is_dir())
+
+    def test_run_cleanup_removes_the_recorded_evidence_stage_only(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'XDG_STATE_HOME': folder}):
+            parent = Path(folder) / 'project'
+            parent.mkdir()
+            run_id, work = sandbox._new_run('docker', 'unit-', evidence_parent=parent)
+            try:
+                stage = sandbox._stage_path(parent, run_id)
+                stage.mkdir(mode=0o700)
+                (stage / 'manifest.json').write_text('{}')
+                output = parent / 'finished-capture'
+                output.mkdir()
+            finally:
+                sandbox._remove_run_files(run_id)
+            self.assertFalse(stage.exists())
+            self.assertFalse(work.exists())
+            self.assertTrue(output.is_dir())
+
+    def test_run_cleanup_preserves_non_stage_data_and_keeps_the_recovery_record_on_failure(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'XDG_STATE_HOME': folder}):
+            parent = Path(folder)
+            run_id, work = sandbox._new_run('docker', 'unit-', evidence_parent=parent)
+            stage = sandbox._stage_path(parent, run_id)
+            record = sandbox._state_dir() / 'runs' / f'{run_id}.json'
+            short_dir = Path(sandbox._read_json(record)['short_dir'])
+            output = parent / 'finished-capture'
+            output.mkdir()
+            try:
+                stage.symlink_to(output, target_is_directory=True)
+                with self.assertRaisesRegex(RuntimeError, 'unsafe Forge directory'):
+                    sandbox._remove_run_files(run_id)
+                self.assertTrue(record.exists())
+                self.assertTrue(output.is_dir())
+                self.assertFalse(short_dir.exists())
+                self.assertFalse(work.exists())
+            finally:
+                stage.unlink(missing_ok=True)
+                sandbox._remove_run_files(run_id)
 
     def test_capture_requires_successful_doctor_before_creating_run(self):
         info = {'eligible': True, 'mode': 'docker-rootful', 'version': '29.1.0'}
@@ -197,6 +428,51 @@ class RuntimeTests(unittest.TestCase):
                 sandbox._capture_run(args)
 
         new_run.assert_not_called()
+
+    def test_live_source_without_independent_egress_stays_blocked(self):
+        args = SimpleNamespace(fixture=None, side='source', url='https://docs.example/',
+                               allow_origin=['https://cdn.example'])
+        with patch.object(sandbox, '_recover_orphans'), \
+                patch.object(sandbox, '_choose_runtime', return_value=('docker', {'eligible': True})), \
+                patch.object(sandbox, '_profile', return_value=({'image_id': 'locked'}, {'image': True})), \
+                patch.object(sandbox, '_verification_current', return_value=True), \
+                patch.object(sandbox, '_new_run') as new_run:
+            with self.assertRaisesRegex(RuntimeError, 'independently enforced'):
+                sandbox._capture_run(args)
+            new_run.assert_not_called()
+
+    def test_source_proxy_uses_no_network_and_a_read_only_broker_socket_mount(self):
+        allowed = ('https://docs.example', 'https://cdn.example')
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(sandbox, '_create', return_value=('fixture', {})) as create, \
+                patch.object(sandbox, '_start', return_value=subprocess.CompletedProcess([], 0)), \
+                patch.object(sandbox, '_wait_socket'):
+            work = Path(folder)
+            broker = work / 'broker'
+            broker.mkdir()
+            sandbox._start_proxy('docker', 'fixture', work, {}, 'source',
+                                 allowed_origins=allowed, broker_dir=broker)
+        call = create.call_args.args
+        self.assertEqual(call[2:5], ('proxy', {}, 'none'))
+        self.assertIn((broker, '/run/forge-source-broker', True), call[8])
+        self.assertEqual(call[10][-6:], [
+            '--broker-socket', '/run/forge-source-broker/egress.sock',
+            '--source-origin', allowed[0], '--source-origin', allowed[1],
+        ])
+
+    def test_doctor_cannot_attest_source_without_namespace_and_broker_proof(self):
+        info = {'eligible': True, 'mode': 'docker-rootful', 'version': '29.1.0'}
+        profile = {'runtime': 'docker', 'image_id': 'fixture'}
+        with patch.object(sandbox, '_recover_orphans'), \
+                patch.object(sandbox, '_choose_runtime', return_value=('docker', info)), \
+                patch.object(sandbox, '_profile', return_value=(profile, {'image': True})), \
+                patch.object(sandbox, '_run_doctor', return_value={'checks': {'browser': True}}), \
+                patch.object(sandbox, '_record_verification') as attest:
+            report = sandbox.doctor('docker')
+        self.assertEqual(report['status'], 'BLOCKED')
+        self.assertFalse(report['source_capture']['supported'])
+        self.assertFalse(report['checks']['proxy.source_broker_scope'])
+        self.assertFalse(attest.call_args.args[3])
 
     def test_observation_spec_stays_inside_project_and_rejects_links(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -227,6 +503,24 @@ class RuntimeTests(unittest.TestCase):
         report = sandbox._probe_output(result)
         self.assertFalse(report['checks']['chromium_sandbox_works'])
         self.assertEqual(report['exit_code'], 2)
+
+    def test_probe_requires_successful_exit_and_every_explicit_boolean(self):
+        self.assertTrue(sandbox._probe_passed({'exit_code': 0, 'checks': {'one': True}}, 'one'))
+        self.assertFalse(sandbox._probe_passed({'exit_code': 0, 'checks': {'one': True}}, 'one', 'two'))
+        self.assertFalse(sandbox._probe_passed({'exit_code': 2, 'checks': {'one': True}}, 'one'))
+        self.assertFalse(sandbox._probe_passed({'exit_code': 0, 'checks': {'one': 1}}, 'one'))
+
+    def test_capture_failure_reports_only_bounded_worker_errors(self):
+        logs = subprocess.CompletedProcess([], 0, 'unrelated output\n',
+            'Forge capture error desktop: navigation to https://fixture.invalid/?private=fixture failed\n'
+            'Forge capture error mobile: Navigation failed: 403\n')
+        with patch.object(sandbox, '_run', return_value=logs):
+            error = sandbox._worker_error('docker', 'fixture', 2)
+        self.assertIn('Browser sandbox exited with status 2', error)
+        self.assertIn('navigation to <url> failed', error)
+        self.assertIn('Navigation failed: 403', error)
+        self.assertNotIn('private=fixture', error)
+        self.assertNotIn('unrelated output', error)
 
     def test_host_rejects_evidence_over_the_size_budget(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -272,6 +566,8 @@ class ResourceTests(unittest.TestCase):
         labels = self.labels if labels is None else labels
 
         def run(argv, **kwargs):
+            if argv[1] == 'context':
+                return subprocess.CompletedProcess([], 0, '"unix:///var/run/docker.sock"', '')
             if argv[1] == 'ps':
                 return subprocess.CompletedProcess([], 0, self.container_id + '\n', '')
             if argv[1] == 'inspect':

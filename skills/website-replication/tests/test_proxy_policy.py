@@ -8,11 +8,52 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'engine'))
-from egress import MAX_RUN_BYTES, Handler, ProxyServer, connect_authority, endpoints, egress
+from egress import MAX_RUN_BYTES, Handler, ProxyServer, connect_authority, endpoints, egress, source_origin, source_scope
 from proxy_worker import local_origin
 
 
 class ProxyPolicyTests(unittest.TestCase):
+    def test_source_scope_is_exact_and_canonical(self):
+        self.assertEqual(
+            source_scope('https://Docs.Example:443/start?locale=en',
+                         ['https://docs.example/', 'https://cdn.example', 'http://docs.example']),
+            ('https://docs.example', 'https://cdn.example', 'http://docs.example'),
+        )
+        self.assertEqual(source_origin('https://[2606:4700:4700:0:0:0:0:1111]/'),
+                         'https://[2606:4700:4700::1111]')
+        for additional in ('https://*.example', 'https://docs.example:444', 'https://docs.example/path',
+                           'https://docs.example?', 'https://user@docs.example', 'https://127.0.0.1',
+                           'https://docs.example.', 'http://127.1', 'https://docs.example:'):
+            with self.subTest(additional=additional), self.assertRaises(ValueError):
+                source_scope('https://docs.example', [additional])
+
+    def test_source_socket_requires_scope_before_opening(self):
+        with patch('egress.socket.socket') as create:
+            with self.assertRaisesRegex(ValueError, 'explicit origin scope'):
+                ProxyServer(None, False, '/unused/forge-proxy.sock')
+        create.assert_not_called()
+
+    def test_source_scope_rejects_unlisted_http_and_connect_before_resolution(self):
+        allowed = source_scope('https://docs.example/', ['http://cdn.example'])
+        requests = {
+            'CONNECT docs.example:443': ('docs.example:443', True),
+            'CONNECT files.docs.example:443': ('files.docs.example:443', False),
+            'CONNECT cdn.example:443': ('cdn.example:443', False),
+            'GET http://docs.example/help': ('docs.example', False),
+            'GET http://cdn.example/manual.css': ('cdn.example', True),
+            'GET http://other.example/manual.css': ('other.example', False),
+        }
+        with patch.object(Handler, 'connect_upstream', side_effect=OSError('isolated fixture')) as connect, \
+                egress(allowed_origins=allowed) as proxy:
+            for target, (host, in_scope) in requests.items():
+                with self.subTest(target=target):
+                    connect.reset_mock()
+                    with socket.create_connection(('127.0.0.1', proxy.server_port), timeout=2) as client:
+                        client.sendall(f'{target} HTTP/1.1\r\nHost: {host}\r\n\r\n'.encode())
+                        self.assertIn(b'403', client.recv(1024).splitlines()[0])
+                    self.assertEqual(connect.called, in_scope)
+                    self.assertEqual('reviewed source origin scope' in proxy.failures[-1], not in_scope)
+
     def test_rejects_ipv4_mapped_private_dns_answers(self):
         def mapped(*args, **kwargs):
             return [(10, 1, 6, '', ('::ffff:127.0.0.1', 443, 0, 0))]

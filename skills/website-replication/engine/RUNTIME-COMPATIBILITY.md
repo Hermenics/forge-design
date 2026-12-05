@@ -1,5 +1,7 @@
 # Runtime compatibility and acceptance
 
+The baseline matrix records historical v5.1 validation at `299cf44107acd1adc0c99b977ecc86fbadb8fdeb`. The current engine requires a fresh doctor attestation tied to the engine hash and local runtime identity. Its source checks cover the proxy namespace, broker policy and authorized HTTPS through both. The [runtime audit checkpoint](../../../evaluations/website-replication/004-runtime-verification.md) records current runs separately.
+
 The runtime manager starts with Linux only. A runtime is available for capture only when its exact local configuration passes `sandbox doctor`; merely having a runtime binary or daemon is not support. A profile with any skipped/failed real check is not homologated.
 
 ## Runtime matrix
@@ -22,7 +24,7 @@ python engine/forge.py sandbox inspect --run-id RUN_ID
 python engine/forge.py sandbox cleanup --run-id RUN_ID
 ```
 
-`doctor` checks runtime features and performs real disposable probes: network namespace interfaces/routes; direct IPv4/IPv6 TCP, DNS and UDP; private/metadata/host-gateway access; resource cgroups and container configuration; Chromium Sandbox; proxy-to-preview relay; direct private-target rejection by the source proxy; and public HTTPS through the proxy. The public positive check is a credential-free `HEAD https://example.com/`; network policy may make it unavailable, in which case the profile stays blocked.
+`doctor` checks runtime features and performs disposable probes for network isolation, resource cgroups, container configuration, the Chromium Sandbox, the preview relay, source broker policy and public HTTPS. The positive check sends a credential-free `HEAD https://www.iana.org/help/example-domains`. If the diagnostic endpoint is unavailable, the profile stays blocked.
 
 `setup` builds the pinned browser image and runs `doctor`. It never installs a host runtime or elevates privileges. Setup success does not clear a failed integration gate. Capture rechecks runtime/image locks, actual container configuration, starts the per-run services, and fails closed if any required object cannot start or verify.
 

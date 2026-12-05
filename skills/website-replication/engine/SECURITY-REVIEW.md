@@ -1,5 +1,7 @@
 # Forge Sandbox v5.1 security review
 
+This report describes the historical validation at `299cf44107acd1adc0c99b977ecc86fbadb8fdeb`. See the [source egress checkpoint](../../../evaluations/website-replication/002-source-egress.md) for the current controls and outstanding work.
+
 ## Decision
 
 **Live and fixture captures are enabled on the validated Linux Docker Engine profile, and remain blocked everywhere else.** With the pinned default-deny `seccomp-chromium.json`, Chromium starts with its sandbox enabled inside the hardened container, so the browser-based checks that were previously unrun (cross-port redirect, cross-port image, HTTPS WebSocket, SIGTERM cleanup) now execute and pass. Rootless Podman was installed and probed on this host and is deliberately blocked by `doctor` because its container reports an unconfined LSM and its CLI rejects the tmpfs inode quota. Docker Desktop, macOS, Windows, rootless Docker and remote contexts remain not homologated.
@@ -10,7 +12,7 @@ This review covers the v5.1 sandbox supervisor, browser/proxy topology, egress p
 
 | Priority | Finding | Current disposition |
 | --- | --- | --- |
-| Blocker | Chromium user-namespace sandbox startup failed under the runtime's default seccomp filter. | Resolved by a pinned default-deny `seccomp-chromium.json` that permits only the sandbox's namespace/`chroot` syscalls; capabilities remain empty and Chromium Sandbox stays enabled. The profile hash is part of the image lock. |
+| Blocker | Chromium user-namespace sandbox startup failed under the runtime's default seccomp filter. | The historical pinned default-deny Chromium profile enabled startup and allowed several other namespace, mount and tracing calls. The current profile narrows those allowances and retains Chromium Sandbox. Its hash is part of the image lock. |
 | Residual | Source proxy has public bridge networking; its Python destination policy is the restriction on proxy egress. A compromised proxy process could bypass that application policy. | Browser has no network interface and reaches only a run-scoped Unix socket; proxy is isolated from replica relay mode and runs non-root with resource limits. |
 | Residual | HTTPS `CONNECT` is an opaque TCP tunnel to validated public port 443. | No claim of encrypted-method, cookie, path, redirect, or WebSocket inspection; browser-side request routing remains an additional policy layer. |
 | Residual | Containers share the host kernel; rootful Docker's daemon has host-root authority. | No privileged container or runtime socket is mounted in the browser; this is not VM isolation. |
@@ -21,7 +23,7 @@ This review covers the v5.1 sandbox supervisor, browser/proxy topology, egress p
 
 The browser runs in a disposable runtime `none` network namespace with only loopback, no published ports, no external routes, and no runtime socket or home-directory mounts. Its local TCP forwarder can reach only a run-scoped Unix socket. Source runs use a separate non-root proxy container with bridge networking; replica runs use a networkless proxy and a host relay fixed to one explicit HTTP loopback host and port. The relay allows GET/HEAD without a body or credentials, caps headers, connections, response bytes and run bytes, and shuts active sockets down during cleanup.
 
-Both containers use a read-only root filesystem, non-root UID/GID, dropped capabilities, `no-new-privileges`, runtime-default seccomp, active AppArmor/SELinux, private IPC, bounded shared memory, memory/CPU/PID/file-descriptor limits, bounded logs and hardened tmpfs. Browser evidence has byte and inode quotas and is revalidated on the host before copy. Per-run labels and generated names scope cleanup; SIGINT/SIGTERM clean synchronously and a real SIGKILL test verified orphan recovery.
+Both containers use a read-only root filesystem, non-root UID/GID, dropped capabilities, `no-new-privileges`, active AppArmor/SELinux, private IPC, bounded shared memory, memory/CPU/PID/file-descriptor limits, bounded logs and hardened tmpfs. The browser uses the pinned seccomp profile. The proxy inherits the runtime default. Browser evidence has byte and inode quotas and is revalidated on the host before copy. Per-run labels and generated names scope cleanup. The historical SIGKILL test exercised orphan recovery on a disposable container.
 
 The proxy validates every DNS answer before connecting to a numeric address. It rejects private, reserved, loopback, link-local, multicast, mapped-private IPv4, scoped IPv6, mixed public/private answers, and additional protocol special-use ranges. External destinations are limited to ports 80/443, with HTTPS CONNECT restricted to 443. Plain HTTP is GET/HEAD only, with credentials, request bodies, ambiguous framing, and `Referer` forwarding rejected. Blocked-target audit entries are bounded and omit paths and queries; malformed CONNECT authorities are replaced with `<invalid-target>`. A real-request regression test verifies that query-like strings and userinfo in malformed CONNECT authorities are not logged.
 

@@ -8,7 +8,7 @@ This update is scoped to `skills/website-replication/`; keep the matching engine
 - A local Podman rootless runtime or Docker Engine accessible to the current user. No runtime is installed automatically and no command uses `sudo`.
 - cgroup v2, the runtime's default seccomp filter, and AppArmor or SELinux enabled. The runtime must enforce non-root containers and hard memory/CPU/PID limits.
 - Network access during `sandbox setup` to fetch the pinned Playwright base image and Python dependencies. Capture itself still requires a passing profile and follows the sandbox policy.
-- The browser container runs with the pinned `engine/seccomp-chromium.json` (default-deny, with only Chromium's own sandbox syscalls allowed). A runtime that rejects an explicit seccomp profile, or a kernel that forbids unprivileged user namespaces inside containers, will fail `doctor` and keep capture blocked.
+- The browser container runs with the pinned, default-deny `engine/seccomp-chromium.json`. Read the [security review](engine/SECURITY.md) for its broad syscall rules. A runtime that rejects an explicit seccomp profile, or a kernel that forbids unprivileged user namespaces inside containers, will fail `doctor` and keep capture blocked.
 
 Docker Desktop, macOS, Windows, remote Docker contexts, and rootless Docker are not homologated by this release. A runtime being installed is not sufficient; `doctor` must pass on that machine.
 
@@ -27,19 +27,17 @@ No daemon setting, host firewall rule, runtime socket mount, privileged containe
 
 ## Capture
 
-Get authorization to observe the source and separate authorization to reuse code/assets. Start a local replica server bound to `127.0.0.1`, then capture into new directories:
+For a local replica, start the preview server bound to `127.0.0.1` and use a fresh directory:
 
 ```sh
-python engine/forge.py capture https://authorized.example/ \
-  --side source --strategy import --authorized --sandbox required \
-  --out .forge-replication/source
-
 python engine/forge.py capture http://127.0.0.1:4173/ \
   --side replica --strategy import --authorized --sandbox required \
   --out .forge-replication/replica
 ```
 
 Use `source-assisted`, `import`, or `independent` only as defined in the v5 contract. Local preview access is relayed to the exact loopback host and port supplied in the replica URL. HTTPS CONNECT is available for public source requests, but it is opaque to the proxy; see [security limitations](engine/SECURITY.md).
+
+For a live source, require `source_capture.supported: true` in the current doctor output. Use an authorized URL with `--side source` and pass each reviewed dependency with `--allow-origin https://assets.example`. The URL's own origin is included automatically.
 
 For a trusted repository fixture, pass `--fixture tests/fixtures/site.html`. Fixture capture stays in a `--network none` container and blocks all HTTP(S) requests. `--allow-unsandboxed` is a deprecated fixture-only compatibility option; Chromium Sandbox stays enabled and the Forge container is still mandatory.
 

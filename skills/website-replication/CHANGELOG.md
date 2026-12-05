@@ -1,5 +1,15 @@
 # Changelog
 
+## v5.1 hardening
+
+- Added an exact origin scope to the browser, proxy and a separate host egress broker. The source proxy now runs with runtime `none` networking.
+- Require `doctor` to verify the proxy namespace, broker denial of an unlisted origin and the permitted HTTPS path before a source profile can be attested.
+- Narrowed the candidate Chromium syscall filter to the observed user-namespace startup requirements. Chromium integration on the exact profile remains a release gate.
+- Added worker deadlines inside containers and bound saved doctor results to the engine files and local runtime identity. Missing, failed or unverified checks block attestation.
+- Recover the private evidence stage after supervisor loss. Bound host transfer time and path entries, and seal proxy audit evidence before publishing.
+- Record WebSocket close failures and limit blocked-request URL evidence to origin data. Use real Chromium coverage for the disconnected socket close.
+- Verify computed transforms at absolute motion samples and run CI directly from the published Git tree.
+
 ## v5.1 — Forge Sandbox
 
 - Added per-run hardened Linux browser and proxy containers with automatic cleanup and orphan recovery.

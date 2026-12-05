@@ -1,6 +1,7 @@
 """Per-run container isolation for Website Replication captures."""
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import http.server
 import json
@@ -22,6 +23,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from preview_relay import PreviewRelay
+from sandbox_probe import ISOLATION_CHECKS
 
 MANAGED_LABEL = 'io.forge.design.managed'
 MANAGED_VALUE = 'true'
@@ -40,8 +42,21 @@ CPU_LIMIT = 2
 PID_LIMIT = 256
 EVIDENCE_LIMIT_MIB = 768
 EVIDENCE_LIMIT_BYTES = EVIDENCE_LIMIT_MIB * 1024**2
+EVIDENCE_MAX_FILES = 20_000
+EVIDENCE_MAX_ENTRIES = 24_000
+EVIDENCE_MAX_DEPTH = 32
 EVIDENCE_MAGIC = b'FORGE-EVIDENCE/1\n'
+AT_FDCWD = -100
+RENAME_NOREPLACE = 1
 MAX_SPEC_BYTES = 1024 * 1024
+PROBE_DEADLINE = 90
+PROXY_STARTUP_GRACE = 90
+SOURCE_EGRESS_BLOCKED = 'No independently enforced and verified egress boundary for the source proxy.'
+SOURCE_EGRESS_PROFILE = 'networkless-proxy-and-scoped-broker-v1'
+SOURCE_PROBE_ORIGIN = 'https://www.iana.org'
+SOURCE_PROBE_URL = SOURCE_PROBE_ORIGIN + '/help/example-domains'
+SOURCE_EGRESS_CHECKS = ('proxy.source_namespace', 'proxy.source_broker_scope', 'proxy.authorized_public_https',
+                        'proxy.browser_direct_egress_blocked', 'proxy.forbidden_destinations_blocked')
 _RESOURCE_ID = re.compile(r'[0-9a-fA-F]{12,64}', re.ASCII)
 _RUN_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', re.ASCII)
 _CHILD_ENV = ('PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'TMP', 'TEMP', 'PLAYWRIGHT_BROWSERS_PATH')
@@ -56,16 +71,17 @@ def _state_dir() -> Path:
     base = Path(os.environ.get('XDG_STATE_HOME') or (Path.home() / '.local' / 'state'))
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
     base = base.resolve(strict=True)
-    root = base
-    for name in ('forge-design', 'website-replication', 'sandbox', 'runs', 'work'):
-        root /= name
-        root.mkdir(mode=0o700, exist_ok=True)
-        info = root.lstat()
+    forge = base / 'forge-design'
+    replication = forge / 'website-replication'
+    root = replication / 'sandbox'
+    for directory in (forge, replication, root, root / 'runs', root / 'work'):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        info = directory.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != UID:
             raise PermissionError('Forge sandbox state directory must be a real directory owned by this user')
         if info.st_mode & 0o077:
-            root.chmod(0o700)
-    return base / 'forge-design' / 'website-replication' / 'sandbox'
+            directory.chmod(0o700)
+    return root
 
 
 def _write_json(path: Path, data: dict) -> None:
@@ -122,6 +138,22 @@ def _run(runtime: str, args: list[str], timeout: int = 15) -> subprocess.Complet
     return subprocess.run([executable, *args], capture_output=True, text=True, timeout=timeout, check=False)
 
 
+def _local_runtime_endpoint(runtime: str) -> str:
+    if runtime == 'podman':
+        if os.environ.get('CONTAINER_HOST') or os.environ.get('CONTAINER_CONNECTION'):
+            raise ValueError('Remote Podman connections are not supported.')
+        return 'local'
+    endpoint = None if os.environ.get('DOCKER_CONTEXT') else os.environ.get('DOCKER_HOST')
+    if not endpoint:
+        context = _run(runtime, ['context', 'inspect', '--format', '{{json .Endpoints.docker.Host}}'])
+        if context.returncode:
+            raise ValueError('Docker context is unavailable.')
+        endpoint = json.loads(context.stdout.strip())
+    if not isinstance(endpoint, str) or not endpoint.startswith('unix:///'):
+        raise ValueError('Remote Docker contexts are not supported.')
+    return endpoint
+
+
 def _runtime_info(runtime: str) -> dict:
     if platform.system() != 'Linux':
         return {'runtime': runtime, 'mode': 'unsupported-platform', 'eligible': False,
@@ -132,21 +164,20 @@ def _runtime_info(runtime: str) -> dict:
     if not shutil.which(runtime):
         return {'runtime': runtime, 'mode': 'unavailable', 'eligible': False, 'reason': f'{runtime} is not installed.'}
     try:
+        endpoint = _local_runtime_endpoint(runtime)
         if runtime == 'docker':
             info = _run(runtime, ['info', '--format', '{{json .}}'])
             version = _run(runtime, ['version', '--format', '{{.Server.Version}}'])
-            context = _run(runtime, ['context', 'inspect', '--format', '{{json .Endpoints.docker.Host}}'])
-            if info.returncode or version.returncode or context.returncode:
+            if info.returncode or version.returncode:
                 return {'runtime': runtime, 'mode': 'unreachable', 'eligible': False,
                         'reason': 'Docker daemon or local context is unavailable.'}
             data = json.loads(info.stdout)
             security = data.get('SecurityOptions') or []
-            endpoint = json.loads(context.stdout.strip())
             rootless = any('rootless' in str(item).lower() for item in security)
             seccomp = any('seccomp' in str(item).lower() and 'unconfined' not in str(item).lower() for item in security)
             lsm = any(('apparmor' in str(item).lower() or 'selinux' in str(item).lower()) for item in security)
             cgroup_v2 = str(data.get('CgroupVersion', '')) == '2'
-            local = isinstance(endpoint, str) and endpoint.startswith('unix://')
+            daemon_id = data.get('ID')
             reasons = []
             if rootless:
                 reasons.append('Rootless Docker is not homologated for bind-mounted socket ownership; use rootless Podman or a validated Docker profile.')
@@ -156,11 +187,12 @@ def _runtime_info(runtime: str) -> dict:
                 reasons.append('No active AppArmor or SELinux profile was reported.')
             if not cgroup_v2:
                 reasons.append('cgroup v2 is required for verified hard resource limits.')
-            if not local:
-                reasons.append('Remote Docker contexts are not supported.')
+            if not daemon_id:
+                reasons.append('Docker daemon identity was not reported.')
             return {'runtime': runtime, 'mode': 'docker-rootless' if rootless else 'docker-rootful',
                     'version': version.stdout.strip(), 'rootless': rootless, 'seccomp': seccomp,
-                    'lsm': lsm, 'cgroup_v2': cgroup_v2, 'local_endpoint': local,
+                    'lsm': lsm, 'cgroup_v2': cgroup_v2, 'local_endpoint': True,
+                    'endpoint': endpoint, 'runtime_identity': daemon_id,
                     'eligible': not reasons, 'reason': '; '.join(reasons) if reasons else ''}
         info = _run(runtime, ['info', '--format', 'json'])
         version = _run(runtime, ['version', '--format', '{{.Client.Version}}'])
@@ -183,9 +215,12 @@ def _runtime_info(runtime: str) -> dict:
             reasons.append('cgroup v2 is required for verified hard resource limits.')
         if not lsm:
             reasons.append('No active AppArmor or SELinux profile was reported.')
+        if host.get('serviceIsRemote') is True:
+            reasons.append('Remote Podman connections are not supported.')
         return {'runtime': runtime, 'mode': 'podman-rootless' if rootless else 'podman-rootful',
                 'version': version.stdout.strip(), 'rootless': rootless, 'seccomp': seccomp,
-                'lsm': lsm, 'cgroup_v2': cgroup_v2, 'local_endpoint': True,
+                'lsm': lsm, 'cgroup_v2': cgroup_v2, 'local_endpoint': host.get('serviceIsRemote') is not True,
+                'endpoint': endpoint, 'runtime_identity': (data.get('store') or {}).get('graphRoot'),
                 'eligible': not reasons, 'reason': '; '.join(reasons) if reasons else ''}
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, TypeError, ValueError, KeyError) as exc:
         return {'runtime': runtime, 'mode': 'unknown', 'eligible': False, 'reason': str(exc)[:300]}
@@ -254,20 +289,32 @@ def _profile(runtime: str) -> tuple[dict | None, dict]:
         return None, {'image_integrity': False, 'reason': str(exc)[:300]}
 
 
+def _engine_hash() -> str:
+    files = sorted((*ENGINE.glob('*.py'), *ENGINE.glob('*.js'), ENGINE / 'seccomp-chromium.json'))
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(f'{path.name}\0{_sha(path)}\0'.encode())
+    return digest.hexdigest()
+
+
+def _verification(runtime: str, profile: dict, info: dict) -> dict:
+    return {'runtime': runtime, 'mode': info.get('mode'), 'version': info.get('version'),
+            'endpoint': info.get('endpoint'), 'runtime_identity': info.get('runtime_identity'),
+            'kernel': platform.release(), 'image_id': profile.get('image_id'),
+            'base_digest': profile.get('base_digest'), 'engine_sha256': _engine_hash(),
+            'source_egress': SOURCE_EGRESS_PROFILE}
+
+
 def _verification_current(profile: dict, info: dict) -> bool:
-    expected = {'runtime': profile.get('runtime'), 'mode': info.get('mode'),
-                'version': info.get('version'), 'kernel': platform.release(),
-                'image_id': profile.get('image_id'), 'base_digest': profile.get('base_digest')}
-    return profile.get('verified') is True and profile.get('verification') == expected
+    return (profile.get('verified') is True
+            and profile.get('verification') == _verification(profile.get('runtime'), profile, info))
 
 
-def _record_verification(runtime: str, profile: dict, info: dict, verified: bool) -> None:
+def _record_verification(runtime: str, profile: dict, info: dict, verified: bool,
+                         observation: dict | None = None) -> None:
     record = dict(profile)
     record['verified'] = bool(verified)
-    record['verification'] = ({'runtime': runtime, 'mode': info.get('mode'),
-                               'version': info.get('version'), 'kernel': platform.release(),
-                               'image_id': profile.get('image_id'), 'base_digest': profile.get('base_digest')}
-                              if verified else {})
+    record['verification'] = (observation or _verification(runtime, profile, info)) if verified else {}
     _write_json(_profile_path(runtime), record)
 
 
@@ -306,9 +353,16 @@ def _seccomp_profile_matches(runtime: str, option: str) -> bool:
         return False
 
 
+def _bounded_command(command: list[str], deadline: int) -> list[str]:
+    if type(deadline) is not int or not 1 <= deadline <= 7200 + PROXY_STARTUP_GRACE:
+        raise ValueError('Invalid in-container deadline')
+    return ['/usr/bin/timeout', '--signal=KILL', str(deadline), *command]
+
+
 def _create_args(runtime: str, run_id: str, component: str, image: str, network: str,
                  memory_mib: int, cpus: int, pids: int, mounts: list[tuple[Path, str, bool]],
-                 env: dict[str, str], command: list[str], evidence_tmpfs: bool = False) -> list[str]:
+                 env: dict[str, str], command: list[str], evidence_tmpfs: bool = False,
+                 deadline: int = PROBE_DEADLINE) -> list[str]:
     name = f'forge-v51-{run_id}-{component}'
     args = ['create', '--name', name,
             '--label', f'{MANAGED_LABEL}={MANAGED_VALUE}',
@@ -343,7 +397,8 @@ def _create_args(runtime: str, run_id: str, component: str, image: str, network:
         args.extend(_mount(source, target, readonly))
     for key, value in env.items():
         args.extend(['--env', f'{key}={value}'])
-    args.extend([image, *command])
+    executable, *argv = _bounded_command(command, deadline)
+    args.extend(['--entrypoint', executable, image, *argv])
     return args
 
 
@@ -450,9 +505,10 @@ def _container_id(output: str) -> str:
 
 def _create(runtime: str, run_id: str, component: str, profile: dict, network: str,
             memory_mib: int, cpus: int, pids: int, mounts: list[tuple[Path, str, bool]],
-            env: dict[str, str], command: list[str], evidence_tmpfs: bool = False) -> tuple[str, dict]:
+            env: dict[str, str], command: list[str], evidence_tmpfs: bool = False,
+            deadline: int = PROBE_DEADLINE) -> tuple[str, dict]:
     args = _create_args(runtime, run_id, component, profile['image_id'], network, memory_mib,
-                        cpus, pids, mounts, env, command, evidence_tmpfs)
+                        cpus, pids, mounts, env, command, evidence_tmpfs, deadline)
     result = _run(runtime, args, timeout=60)
     if result.returncode:
         raise RuntimeError(result.stderr.strip()[:500] or f'{runtime} create failed')
@@ -460,6 +516,13 @@ def _create(runtime: str, run_id: str, component: str, profile: dict, network: s
     try:
         verified = _verify_container(runtime, resource_id, component, network, profile['image_id'],
                                      memory_mib, cpus, pids, mounts, env)
+        actual = verified['config'].get('Config') or {}
+        entrypoint = actual.get('Entrypoint')
+        executable, *argv = _bounded_command(command, deadline)
+        verified['checks']['deadline_command'] = (entrypoint in ([executable], executable)
+                                                  and actual.get('Cmd') == argv)
+        host = verified['config'].get('HostConfig') or {}
+        verified['checks']['private_pid_namespace'] = host.get('PidMode') in (None, '', 'private')
     except Exception:
         _run(runtime, ['rm', resource_id], timeout=20)
         raise
@@ -485,6 +548,10 @@ def _probe_output(result: subprocess.CompletedProcess) -> dict:
         raise ValueError('Container probe returned an invalid result')
     value['exit_code'] = result.returncode
     return value
+
+
+def _probe_passed(report: dict, *required: str) -> bool:
+    return report.get('exit_code') == 0 and all(report['checks'].get(key) is True for key in required)
 
 
 def _resource_labels(run_id: str | None = None) -> list[str]:
@@ -526,6 +593,7 @@ def _resources(runtime: str | None = None, run_id: str | None = None) -> tuple[s
             runtime = next((name for name in RUNTIMES if shutil.which(name)), None)
     if runtime not in RUNTIMES or not shutil.which(runtime):
         raise RuntimeError('Container runtime is unavailable')
+    _local_runtime_endpoint(runtime)
     result = _run(runtime, ['ps', '-a', '--no-trunc', *_resource_labels(run_id), '--format', '{{.ID}}'])
     if result.returncode:
         raise RuntimeError(result.stderr.strip()[:300] or f'{runtime} ps exited {result.returncode}')
@@ -587,30 +655,42 @@ def _owner_alive(record: dict) -> bool:
         return False
 
 
+def _stage_path(parent: Path, run_id: str) -> Path:
+    return parent / f'.forge-replication-{run_id}'
+
+
 def _remove_run_files(run_id: str) -> None:
     root = _state_dir()
     state = root / 'runs' / f'{run_id}.json'
-    if state.exists():
+    directories = [root / 'work' / run_id]
+    errors = []
+    if state.exists() or state.is_symlink():
         record = _read_json(state)
         short_dir = Path('/tmp') / f'forge-v51-{run_id}'
         if Path(record.get('short_dir', '')) != short_dir:
-            raise ValueError('Refusing to remove an unexpected Forge temporary directory')
-        if short_dir.exists():
-            info = short_dir.lstat()
-            if not stat.S_ISDIR(info.st_mode) or info.st_uid != UID or short_dir.resolve() != short_dir:
-                raise ValueError('Refusing to remove an unsafe Forge temporary directory')
-            shutil.rmtree(short_dir)
-    work = root / 'work' / run_id
-    if work.exists():
-        info = work.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != UID or work.resolve() != work:
-            raise ValueError('Refusing to remove an unsafe Forge run directory')
-        shutil.rmtree(work)
-    if state.exists() or state.is_symlink():
-        info = state.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != UID:
-            raise ValueError('Refusing to remove an unsafe Forge run record')
-        state.unlink()
+            errors.append('Unexpected Forge temporary directory')
+        else:
+            directories.append(short_dir)
+        if 'evidence_parent' in record:
+            parent = record['evidence_parent']
+            if not isinstance(parent, str) or not Path(parent).is_absolute() or record.get('run_id') != run_id:
+                errors.append('Invalid Forge evidence parent or run ID')
+            else:
+                directories.append(_stage_path(Path(parent), run_id))
+    for directory in directories:
+        try:
+            info = directory.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != UID or info.st_mode & 0o077
+                    or directory.resolve() != directory):
+                raise ValueError('Refusing to remove an unsafe Forge directory')
+            shutil.rmtree(directory)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, RuntimeError) as exc:
+            errors.append(f'{directory.name}: {exc}')
+    if errors:
+        raise RuntimeError('; '.join(errors))
+    state.unlink(missing_ok=True)
 
 
 def cleanup(runtime: str | None = None, run_id: str | None = None) -> dict:
@@ -629,12 +709,12 @@ def cleanup(runtime: str | None = None, run_id: str | None = None) -> dict:
         runtime, resources = _resources(runtime, run_id)
         removed, skipped, failures = [], [], []
         for resource in resources:
-            current = _container_inspect(runtime, resource['id'])
-            if not _is_run_resource(current, run_id):
-                skipped.append(resource['id'])
-                continue
-            state = ((current.get('State') or {}).get('Status') or '').lower()
             try:
+                current = _container_inspect(runtime, resource['id'])
+                if not _is_run_resource(current, run_id):
+                    skipped.append(resource['id'])
+                    continue
+                state = ((current.get('State') or {}).get('Status') or '').lower()
                 if state not in ('exited', 'stopped', 'created', 'configured', 'dead', 'removing'):
                     stopped = _run(runtime, ['stop', '--time', '3', resource['id']], timeout=12)
                     if stopped.returncode:
@@ -648,10 +728,13 @@ def cleanup(runtime: str | None = None, run_id: str | None = None) -> dict:
                     failures.append({'id': resource['id'], 'error': (result.stderr.strip() or 'remove failed')[:200]})
                 else:
                     removed.append(resource['id'])
-            except (OSError, RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+            except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError) as exc:
                 failures.append({'id': resource['id'], 'error': str(exc)[:200]})
         if not failures:
-            _remove_run_files(run_id)
+            try:
+                _remove_run_files(run_id)
+            except (OSError, RuntimeError, ValueError) as exc:
+                failures.append({'error': str(exc)[:200]})
         return {'status': 'BLOCKED' if failures else 'CLEANED' if removed else 'NOOP',
                 'runtime': runtime, 'run_id': run_id, 'removed': removed, 'skipped': skipped, 'failures': failures}
     except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
@@ -682,13 +765,15 @@ def _recover_orphans(runtime: str | None = None) -> list[dict]:
     return recovered
 
 
-def _new_run(runtime: str, prefix: str = '') -> tuple[str, Path]:
+def _new_run(runtime: str, prefix: str = '', *, evidence_parent: Path | None = None) -> tuple[str, Path]:
     root = _state_dir()
     run_id = (prefix + os.urandom(10).hex())[:64]
     work = root / 'work' / run_id
     short_dir = Path('/tmp') / f'forge-v51-{run_id}'
     record = {'run_id': run_id, 'runtime': runtime, 'owner_pid': os.getpid(),
               'owner_start': _owner_start(os.getpid()), 'created': int(time.time()), 'short_dir': str(short_dir)}
+    if evidence_parent is not None:
+        record['evidence_parent'] = str(evidence_parent)
     _write_json(root / 'runs' / f'{run_id}.json', record)
     try:
         work.mkdir(mode=0o700)
@@ -699,9 +784,11 @@ def _new_run(runtime: str, prefix: str = '') -> tuple[str, Path]:
     return run_id, work
 
 
-def _wait_socket(path: Path, timeout: float = 10) -> None:
+def _wait_socket(path: Path, timeout: float = 10, process: subprocess.Popen | None = None) -> None:
     end = time.monotonic() + timeout
     while time.monotonic() < end:
+        if process is not None and process.poll() is not None:
+            raise RuntimeError(f'Sandbox service exited before creating {path.name}')
         try:
             if stat.S_ISSOCK(path.lstat().st_mode):
                 return
@@ -711,8 +798,54 @@ def _wait_socket(path: Path, timeout: float = 10) -> None:
     raise TimeoutError(f'Sandbox service did not create its Unix socket: {path.name}')
 
 
+def _stop_process(process: subprocess.Popen) -> None:
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=3)
+
+
+def _worker_error(runtime: str, resource_id: str, returncode: int) -> str:
+    message = f'Browser sandbox exited with status {returncode}'
+    try:
+        logs = _run(runtime, ['logs', '--tail', '20', resource_id], timeout=6)
+    except (OSError, subprocess.TimeoutExpired):
+        return message
+    prefixes = ('Forge capture error ', 'Forge evidence transfer:', 'Forge:')
+    details = []
+    for line in (logs.stdout + '\n' + logs.stderr).splitlines():
+        if line.startswith(prefixes):
+            safe = ''.join(char for char in line if char.isprintable())
+            details.append(re.sub(r'(?:https?|wss?)://\S+', '<url>', safe)[:220])
+    return f'{message}. ' + ' / '.join(details[:3]) if details else message
+
+
+def _start_source_broker(run_id: str, origins: tuple[str, ...], deadline: int) -> tuple[subprocess.Popen, Path]:
+    directory = Path('/tmp') / f'forge-v51-{run_id}' / 'source-broker'
+    directory.mkdir(mode=0o700)
+    path = directory / 'egress.sock'
+    command = [sys.executable, '-E', '-s', '-B', str(ENGINE / 'source_broker.py'),
+               '--socket', str(path), '--deadline', str(deadline)]
+    for origin in origins:
+        command.extend(['--origin', origin])
+    process = subprocess.Popen(command, env={'LANG': 'C.UTF-8'}, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        _wait_socket(path, process=process)
+    except BaseException:
+        _stop_process(process)
+        raise
+    return process, directory
+
+
 def _start_proxy(runtime: str, run_id: str, work: Path, profile: dict, policy: str,
-                 local_origin: str | None = None, preview_socket_dir: Path | None = None) -> tuple[str, Path, Path]:
+                 local_origin: str | None = None, preview_socket_dir: Path | None = None, *,
+                 allowed_origins: tuple[str, ...] = (),
+                 broker_dir: Path | None = None,
+                 deadline: int = PROBE_DEADLINE) -> tuple[str, Path, Path]:
     sock_dir, audit_dir = work / 'proxy-socket', work / 'proxy-audit'
     sock_dir.mkdir(mode=0o700)
     audit_dir.mkdir(mode=0o700)
@@ -724,6 +857,7 @@ def _start_proxy(runtime: str, run_id: str, work: Path, profile: dict, policy: s
         destination.chmod(0o400)
     proxy_socket = sock_dir / 'proxy.sock'
     audit_path = audit_dir / 'audit.jsonl'
+    audit_path.touch(mode=0o600, exist_ok=False)
     mounts = [(proxy_code, '/opt/forge/engine', True), (sock_dir, '/run/forge-proxy', False),
               (audit_dir, '/run/forge-audit', False)]
     command = ['python3', '/opt/forge/engine/proxy_worker.py', '--socket', '/run/forge-proxy/proxy.sock',
@@ -733,11 +867,17 @@ def _start_proxy(runtime: str, run_id: str, work: Path, profile: dict, policy: s
             raise ValueError('Replica capture needs a fixed-origin preview relay')
         mounts.append((preview_socket_dir, '/run/forge-preview', True))
         command.extend(['--origin', local_origin, '--preview-socket', '/run/forge-preview/relay.sock'])
+    else:
+        if not allowed_origins or broker_dir is None:
+            raise ValueError('Source proxy requires reviewed origins and a separate broker socket')
+        mounts.append((broker_dir, '/run/forge-source-broker', True))
+        command.extend(['--broker-socket', '/run/forge-source-broker/egress.sock'])
+        for origin in allowed_origins:
+            command.extend(['--source-origin', origin])
     memory, cpus, pids = (512, 1, 128) if policy == 'replica' else (768, 1, 128)
     env = {'HOME': '/tmp/forge-home', 'TMPDIR': '/tmp', 'NO_PROXY': '', 'no_proxy': ''}
-    resource_id, _ = _create(runtime, run_id, 'proxy', profile,
-                             'none' if policy == 'replica' else 'bridge', memory, cpus, pids,
-                             mounts, env, command)
+    resource_id, _ = _create(runtime, run_id, 'proxy', profile, 'none', memory, cpus, pids,
+                             mounts, env, command, deadline=deadline)
     result = _start(runtime, resource_id)
     if result.returncode:
         raise RuntimeError(result.stderr.strip()[:300] or 'Egress proxy failed to start')
@@ -745,19 +885,13 @@ def _start_proxy(runtime: str, run_id: str, work: Path, profile: dict, policy: s
     return resource_id, proxy_socket, audit_path
 
 
-def _parse_origin(url: str, replica: bool) -> tuple[str, tuple[str, str, int] | None]:
+def _parse_preview_origin(url: str) -> tuple[str, tuple[str, str, int]]:
     from urllib.parse import urlsplit
-    parsed = urlsplit(url)
-    if replica:
-        from core import loopback_origin
-        origin = loopback_origin(url)
-        if not origin or origin[0] != 'http':
-            raise ValueError('Replica preview must be an explicit plain HTTP loopback URL')
-        authority = parsed.netloc
-        return f'http://{authority}', origin
-    if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
-        raise ValueError('Authorized HTTP(S) URL without embedded credentials required')
-    return '', None
+    from core import loopback_origin
+    origin = loopback_origin(url)
+    if not origin or origin[0] != 'http':
+        raise ValueError('Replica preview must be an explicit plain HTTP loopback URL')
+    return f'http://{urlsplit(url).netloc}', origin
 
 
 def _capture_command(args, fixture: Path | None, spec: Path | None) -> list[str]:
@@ -776,12 +910,16 @@ def _capture_command(args, fixture: Path | None, spec: Path | None) -> list[str]
         command.extend(['--spec', '/run/forge-input/spec.json'])
     if args.allow_unsandboxed:
         command.append('--allow-unsandboxed')
+    for origin in args.allow_origin:
+        command.extend(['--allow-origin', origin])
     return command
 
 
 def _validate_evidence(root: Path) -> tuple[int, int]:
     total = count = 0
-    for path in root.rglob('*'):
+    for entries, path in enumerate(root.rglob('*'), start=1):
+        if entries > EVIDENCE_MAX_ENTRIES:
+            raise ValueError('Evidence exceeded the sandbox filesystem quota')
         info = path.lstat()
         if stat.S_ISLNK(info.st_mode) or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
             raise ValueError('Container emitted an unsafe evidence file type')
@@ -790,7 +928,7 @@ def _validate_evidence(root: Path) -> tuple[int, int]:
                 raise ValueError('Container emitted a linked or privileged evidence file')
             count += 1
             total += info.st_size
-            if count > 20000 or total > EVIDENCE_LIMIT_MIB * 1024**2:
+            if count > EVIDENCE_MAX_FILES or total > EVIDENCE_LIMIT_MIB * 1024**2:
                 raise ValueError('Evidence exceeded the sandbox filesystem quota')
     if not (root / 'manifest.json').is_file():
         raise ValueError('Capture did not produce a manifest')
@@ -802,9 +940,16 @@ def _validate_evidence(root: Path) -> tuple[int, int]:
 
 
 class _EvidenceSinkHandler(socketserver.BaseRequestHandler):
+    def _set_timeout(self):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('Evidence transfer exceeded its deadline')
+        self.request.settimeout(min(30, remaining))
+
     def _read(self, count: int) -> bytes:
         result = bytearray()
         while len(result) < count:
+            self._set_timeout()
             chunk = self.request.recv(count - len(result))
             if not chunk:
                 raise ValueError('Evidence stream ended unexpectedly')
@@ -813,11 +958,15 @@ class _EvidenceSinkHandler(socketserver.BaseRequestHandler):
 
     def handle(self):
         stage = self.server.stage
-        self.request.settimeout(30)
+        if self.server.attempted:
+            return
+        self.server.attempted = True
+        self.deadline = time.monotonic() + self.server.transfer_timeout
         try:
             if self._read(len(EVIDENCE_MAGIC)) != EVIDENCE_MAGIC:
                 raise ValueError('Invalid evidence stream version')
             seen = set()
+            directories = set()
             count = total = 0
             while True:
                 size = struct.unpack('!I', self._read(4))[0]
@@ -826,10 +975,12 @@ class _EvidenceSinkHandler(socketserver.BaseRequestHandler):
                 if size > 4096:
                     raise ValueError('Evidence path header exceeds limit')
                 row = json.loads(self._read(size))
+                if not isinstance(row, dict):
+                    raise ValueError('Evidence file entry must be an object')
                 name, length, digest = row.get('path'), row.get('size'), row.get('sha256')
-                parts = Path(name).parts if isinstance(name, str) else ()
-                if (not parts or len(name) > 512 or Path(name).is_absolute()
-                        or any(part in ('', '.', '..') or '\\' in part for part in parts)
+                parts = name.split('/') if isinstance(name, str) else ()
+                if (not parts or len(name) > 512 or len(parts) > EVIDENCE_MAX_DEPTH
+                        or any(part in ('', '.', '..') or '\\' in part or '\0' in part for part in parts)
                         or type(length) is not int or not 0 <= length <= EVIDENCE_LIMIT_BYTES
                         or not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)
                         or name in seen):
@@ -837,16 +988,17 @@ class _EvidenceSinkHandler(socketserver.BaseRequestHandler):
                 seen.add(name)
                 count += 1
                 total += length
-                if count > 20000 or total > EVIDENCE_LIMIT_BYTES:
+                if (count > EVIDENCE_MAX_FILES or total > EVIDENCE_LIMIT_BYTES
+                        or count + len(directories) > EVIDENCE_MAX_ENTRIES):
                     raise ValueError('Evidence stream exceeded sandbox limits')
                 destination = stage
                 for part in parts[:-1]:
                     destination /= part
-                    try:
+                    if destination not in directories:
+                        if count + len(directories) >= EVIDENCE_MAX_ENTRIES:
+                            raise ValueError('Evidence stream exceeded sandbox limits')
                         destination.mkdir(mode=0o700)
-                    except FileExistsError:
-                        if not stat.S_ISDIR(destination.lstat().st_mode):
-                            raise ValueError('Evidence path contains a non-directory')
+                        directories.add(destination)
                 destination /= parts[-1]
                 fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)
                 hasher = hashlib.sha256()
@@ -861,12 +1013,14 @@ class _EvidenceSinkHandler(socketserver.BaseRequestHandler):
                     raise ValueError('Evidence file digest mismatch')
             if count == 0 or not (stage / 'manifest.json').is_file():
                 raise ValueError('Evidence stream did not include its manifest')
+            self._set_timeout()
+            self.request.sendall(b'\x00')
             self.server.count, self.server.total = count, total
             self.server.received.set()
-            self.request.sendall(b'\x00')
         except (OSError, ValueError, TypeError, json.JSONDecodeError, struct.error) as exc:
             self.server.error = str(exc)[:300]
             try:
+                self.request.settimeout(1)
                 self.request.sendall(b'\x01')
             except OSError:
                 pass
@@ -875,8 +1029,13 @@ class _EvidenceSinkHandler(socketserver.BaseRequestHandler):
 class _EvidenceSink(socketserver.UnixStreamServer):
     request_queue_size = 1
 
-    def __init__(self, path: Path, stage: Path):
+    def __init__(self, path: Path, stage: Path, transfer_timeout: int):
         self.stage = stage
+        self.transfer_timeout = transfer_timeout
+        self._lock = threading.Lock()
+        self._connection = None
+        self._stopping = False
+        self.attempted = False
         self.received = threading.Event()
         self.count = self.total = 0
         self.error = ''
@@ -887,31 +1046,77 @@ class _EvidenceSink(socketserver.UnixStreamServer):
             os.umask(old_umask)
         os.chmod(path, 0o600)
 
+    def process_request(self, request, client_address):
+        with self._lock:
+            if self._stopping:
+                self.shutdown_request(request)
+                return
+            self._connection = request
+        try:
+            super().process_request(request, client_address)
+        finally:
+            with self._lock:
+                self._connection = None
 
-def _finalize_evidence(stage: Path, output: Path) -> tuple[int, int]:
+    def stop_receiving(self):
+        with self._lock:
+            self._stopping = True
+            if self._connection is not None:
+                try:
+                    self._connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+
+def _close_service(service, thread: threading.Thread | None) -> None:
+    try:
+        if thread is not None and thread.is_alive():
+            service.shutdown()
+    finally:
+        service.server_close()
+
+
+def _finalize_evidence(stage: Path, output: Path, audit_path: Path | None = None) -> tuple[int, int]:
     count, total = _validate_evidence(stage)
-    if output.exists() or output.is_symlink():
-        raise FileExistsError(f'Output directory appeared while capture was running: {output}')
-    os.rename(stage, output)
+    if audit_path is not None:
+        rows = _read_audit(audit_path)
+        if rows:
+            _merge_audit(stage, rows)
+            count, total = _validate_evidence(stage)
+    _publish_evidence(stage, output)
     return count, total
+
+
+def _publish_evidence(stage: Path, output: Path) -> None:
+    # Linux rename without replacement keeps publication atomic even for an empty destination.
+    try:
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+    except AttributeError as exc:
+        raise RuntimeError('This Linux runtime cannot publish evidence without overwriting.') from exc
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(AT_FDCWD, os.fsencode(stage), AT_FDCWD, os.fsencode(output), RENAME_NOREPLACE):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(output))
 
 
 def _read_audit(path: Path) -> list[dict]:
     try:
-        info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 1024**2:
-            return []
-        rows = []
-        for line in path.read_text(encoding='utf-8').splitlines()[:3000]:
-            try:
-                value = json.loads(line)
-                if isinstance(value, dict) and isinstance(value.get('blocked'), str):
-                    rows.append(value)
-            except json.JSONDecodeError:
-                continue
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as audit:
+            info = os.fstat(audit.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != UID:
+                raise ValueError('Unsafe proxy audit file')
+            data = audit.read(1024**2 + 1)
+        lines = data.splitlines()
+        if len(data) > 1024**2 or len(lines) > 3000 or (data and not data.endswith(b'\n')):
+            raise ValueError('Incomplete or oversized proxy audit file')
+        rows = [json.loads(line) for line in lines]
+        if any(not isinstance(row, dict) or not isinstance(row.get('blocked'), str) for row in rows):
+            raise ValueError('Invalid proxy audit entry')
         return rows
-    except OSError:
-        return []
+    except (OSError, ValueError) as exc:
+        raise RuntimeError('Could not read complete proxy audit evidence') from exc
 
 
 def _merge_audit(root: Path, rows: list[dict]) -> None:
@@ -973,6 +1178,9 @@ def _capture_run(args) -> dict:
     relay = None
     relay_thread = None
     attached = None
+    broker = None
+    sink = None
+    sink_thread = None
     try:
         _recover_orphans()
         runtime, info = _choose_runtime()
@@ -987,16 +1195,22 @@ def _capture_run(args) -> dict:
         if args.fixture:
             from core import fixture_path
             fixture = fixture_path(args.fixture)
-        if args.side == 'replica' and not fixture:
-            local_origin, local_tuple = _parse_origin(args.url, True)
-        else:
-            local_origin, local_tuple = '', None
-            if not fixture:
-                _parse_origin(args.url, False)
+        local_origin, local_tuple, allowed_origins = '', None, ()
+        if args.allow_origin and (fixture or args.side != 'source'):
+            raise ValueError('--allow-origin applies only to live source capture')
+        if not fixture:
+            if args.side == 'source':
+                from egress import source_scope
+                if (profile.get('verification') or {}).get('source_egress') != SOURCE_EGRESS_PROFILE:
+                    raise RuntimeError(f'BLOCKED: {SOURCE_EGRESS_BLOCKED}')
+                allowed_origins = source_scope(args.url, args.allow_origin)
+            else:
+                local_origin, local_tuple = _parse_preview_origin(args.url)
         spec_path = Path(args.spec).expanduser() if args.spec else None
         spec = _project_spec(str(spec_path)) if spec_path else None
         output = _output_path(args.out)
-        run_id, work = _new_run(runtime)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        run_id, work = _new_run(runtime, evidence_parent=output.parent)
         preview_dir = None
         if local_tuple:
             preview_dir = Path('/tmp') / f'forge-v51-{run_id}' / 'preview'
@@ -1004,13 +1218,18 @@ def _capture_run(args) -> dict:
             relay = PreviewRelay(str(preview_dir / 'relay.sock'), local_origin)
             relay_thread = threading.Thread(target=relay.serve_forever, kwargs={'poll_interval': 0.2}, daemon=True)
             relay_thread.start()
-        proxy_socket = audit_path = None
-        if not fixture:
-            proxy_id, proxy_socket, audit_path = _start_proxy(runtime, run_id, work, profile,
-                                                              'replica' if local_tuple else 'source',
-                                                              local_origin if local_tuple else None, preview_dir)
+        proxy_id = proxy_socket = audit_path = None
+        if local_tuple:
+            proxy_id, proxy_socket, audit_path = _start_proxy(runtime, run_id, work, profile, 'replica',
+                                                              local_origin, preview_dir,
+                                                              deadline=args.deadline + PROXY_STARTUP_GRACE)
+        elif allowed_origins:
+            broker, broker_dir = _start_source_broker(run_id, allowed_origins, args.deadline + PROXY_STARTUP_GRACE)
+            proxy_id, proxy_socket, audit_path = _start_proxy(runtime, run_id, work, profile, 'source',
+                                                              allowed_origins=allowed_origins, broker_dir=broker_dir,
+                                                              deadline=args.deadline + PROXY_STARTUP_GRACE)
         mounts = [(ENGINE, '/opt/forge/engine', True)]
-        env = {'HOME': '/tmp/forge-home', 'TMPDIR': '/tmp',
+        env = {'HOME': '/tmp/forge-home', 'TMPDIR': '/tmp', 'XDG_CONFIG_HOME': '/tmp/forge-browser-config',
                'NO_PROXY': '', 'no_proxy': '', 'FORGE_SANDBOX_WORKER': '1',
                'FORGE_MEMORY_MIB': str(args.memory_mib)}
         if fixture:
@@ -1025,18 +1244,19 @@ def _capture_run(args) -> dict:
         capture_args = _capture_command(args, fixture, spec)
         sink_dir = Path('/tmp') / f'forge-v51-{run_id}' / 'evidence-sink'
         sink_dir.mkdir(mode=0o700)
-        output.parent.mkdir(parents=True, exist_ok=True)
         if output.exists() or output.is_symlink():
             raise FileExistsError(f'Use an unused output directory: {output}')
-        stage = Path(tempfile.mkdtemp(prefix='.forge-replication-', dir=output.parent))
-        sink = _EvidenceSink(sink_dir / 'evidence.sock', stage)
+        stage = _stage_path(output.parent, run_id)
+        stage.mkdir(mode=0o700)
+        sink = _EvidenceSink(sink_dir / 'evidence.sock', stage, args.deadline)
         sink_thread = threading.Thread(target=sink.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True)
         sink_thread.start()
         mounts.append((sink_dir, '/run/forge-evidence-sink', True))
         command = ['python3', '/opt/forge/engine/sandbox_capture_worker.py', *capture_args[2:],
                    '--sink', '/run/forge-evidence-sink/evidence.sock']
         browser_id, verified = _create(runtime, run_id, 'browser', profile, 'none', args.memory_mib,
-                                       CPU_LIMIT, PID_LIMIT, mounts, env, command, evidence_tmpfs=True)
+                                       CPU_LIMIT, PID_LIMIT, mounts, env, command, evidence_tmpfs=True,
+                                       deadline=args.deadline)
         start = time.monotonic()
         with _signal_cleanup():
             attached = subprocess.Popen([shutil.which(runtime), 'start', '--attach', browser_id],
@@ -1048,43 +1268,42 @@ def _capture_run(args) -> dict:
                 attached.wait(timeout=10)
                 raise TimeoutError(f'Capture exceeded the {args.deadline}-second deadline')
         if attached.returncode:
-            raise RuntimeError(f'Browser sandbox exited with status {attached.returncode}')
+            raise RuntimeError(_worker_error(runtime, browser_id, attached.returncode))
         if not sink.received.wait(timeout=2) or sink.error:
             raise RuntimeError(sink.error or 'Browser did not transfer validated evidence')
-        count, bytes_written = _finalize_evidence(stage, output)
-        if audit_path:
-            _merge_audit(output, _read_audit(audit_path))
+        if proxy_id and _run(runtime, ['stop', '--time', '3', proxy_id], timeout=12).returncode:
+            raise RuntimeError('Could not stop the proxy before collecting its audit evidence')
+        count, bytes_written = _finalize_evidence(stage, output, audit_path)
         return {'status': 'captured', 'runtime': runtime, 'run_id': run_id,
                 'elapsed_seconds': round(time.monotonic() - start, 2),
                 'evidence_files': count, 'evidence_bytes': bytes_written, 'out': str(output)}
     finally:
         primary_error = sys.exc_info()[1]
-        if attached and attached.poll() is None:
-            attached.terminate()
-            try:
-                attached.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                attached.kill()
-                attached.wait(timeout=3)
+        actions = []
+        if sink:
+            actions.extend((('evidence connection', sink.stop_receiving),
+                            ('evidence listener', lambda: _close_service(sink, sink_thread))))
+        if attached:
+            actions.append(('runtime client', lambda: _stop_process(attached)))
+        if broker:
+            actions.append(('source broker', lambda: _stop_process(broker)))
         if relay:
-            relay.shutdown()
-            relay.server_close()
-        if relay_thread:
-            relay_thread.join(timeout=2)
-        if 'sink' in locals():
-            sink.shutdown()
-            sink.server_close()
-            if 'sink_thread' in locals():
-                sink_thread.join(timeout=2)
-        if 'stage' in locals() and stage.exists():
-            shutil.rmtree(stage, ignore_errors=True)
+            actions.append(('preview relay', lambda: _close_service(relay, relay_thread)))
+        failures = []
+        for name, action in actions:
+            try:
+                action()
+            except Exception as exc:
+                failures.append(f'{name}: {exc}')
         if run_id and runtime:
             result = cleanup(runtime, run_id)
             if result['status'] == 'BLOCKED':
-                reason = f"Sandbox cleanup failed for run {run_id}; recover with `python engine/forge.py sandbox cleanup --runtime {runtime} --run-id {run_id}`"
-                if primary_error is not None:
-                    raise RuntimeError(f'{primary_error}; {reason}') from primary_error
-                raise RuntimeError(reason)
+                failures.append(f'run {run_id}; recover with `python engine/forge.py sandbox cleanup --runtime {runtime} --run-id {run_id}`')
+        if failures:
+            reason = 'Sandbox cleanup failed: ' + '; '.join(failures)
+            if primary_error is not None:
+                raise RuntimeError(f'{primary_error}; {reason}') from primary_error
+            raise RuntimeError(reason)
 
 
 @contextmanager
@@ -1147,12 +1366,12 @@ class _ProbeTCPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
 
 
-def _probe_proxy_paths(runtime: str, profile: dict) -> tuple[dict, list[str]]:
+def _probe_proxy_paths(runtime: str, profile: dict) -> dict:
     run_id, work = _new_run(runtime, 'doctor-')
-    resources = []
     server = None
     relay = None
     relay_thread = None
+    report = {}
     try:
         server = _ProbeTCPServer(('127.0.0.1', 0), _ProbeHandler)
         server_thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -1163,8 +1382,7 @@ def _probe_proxy_paths(runtime: str, profile: dict) -> tuple[dict, list[str]]:
         relay = PreviewRelay(str(preview_dir / 'relay.sock'), origin)
         relay_thread = threading.Thread(target=relay.serve_forever, kwargs={'poll_interval': 0.2}, daemon=True)
         relay_thread.start()
-        proxy_id, proxy_sock, _ = _start_proxy(runtime, run_id, work, profile, 'replica', origin, preview_dir)
-        resources.append(proxy_id)
+        _, proxy_sock, _ = _start_proxy(runtime, run_id, work, profile, 'replica', origin, preview_dir)
         mounts = [(ENGINE, '/opt/forge/engine', True),
                   (proxy_sock.parent, '/run/forge-proxy', True)]
         env = {'FORGE_PROXY_SOCKET': '/run/forge-proxy/proxy.sock'}
@@ -1173,21 +1391,22 @@ def _probe_proxy_paths(runtime: str, profile: dict) -> tuple[dict, list[str]]:
                               ['python3', '/opt/forge/engine/sandbox_probe.py', '--proxy-socket', env['FORGE_PROXY_SOCKET'],
                                '--url', origin + '/ready', '--expected', 'forge-controlled-preview', '--method', 'GET',
                                '--deny-url', 'http://127.0.0.1:1/'], evidence_tmpfs=True)
-        resources.append(probe_id)
         result = _run(runtime, ['start', '--attach', probe_id], timeout=40)
         report = _probe_output(result)
         report['container_profile'] = all(_verify_container(runtime, probe_id, 'browser', 'none', profile['image_id'],
                                                               2500, CPU_LIMIT, PID_LIMIT, mounts,
                                                               {'HOME': '/tmp/forge-home', 'TMPDIR': '/tmp', 'NO_PROXY': '', 'no_proxy': '', **env})['checks'].values())
-        return report, resources
+        return report
     finally:
-        if relay:
-            relay.shutdown(); relay.server_close()
-        if relay_thread:
-            relay_thread.join(timeout=2)
-        if server:
-            server.shutdown(); server.server_close()
-        cleanup(runtime, run_id)
+        try:
+            if relay:
+                relay.shutdown(); relay.server_close()
+            if relay_thread:
+                relay_thread.join(timeout=2)
+            if server:
+                server.shutdown(); server.server_close()
+        finally:
+            report['cleanup'] = cleanup(runtime, run_id)['status'] in ('CLEANED', 'NOOP')
 
 
 def _gateway(runtime: str) -> str | None:
@@ -1203,12 +1422,49 @@ def _gateway(runtime: str) -> str | None:
         return None
 
 
+def _probe_deadline(runtime: str, profile: dict) -> bool:
+    run_id, _ = _new_run(runtime, 'deadline-')
+    try:
+        resource_id, _ = _create(runtime, run_id, 'browser', profile, 'none', 256, 1, 64, [], {},
+                                 ['/usr/bin/sleep', '30'], evidence_tmpfs=True, deadline=2)
+        started = _start(runtime, resource_id)
+        if started.returncode:
+            return False
+        expired = _run(runtime, ['wait', resource_id], timeout=10)
+        state = _container_inspect(runtime, resource_id).get('State') or {}
+        return expired.returncode == 0 and expired.stdout.strip() == '137' and state.get('Running') is False
+    finally:
+        result = cleanup(runtime, run_id)
+        if result['status'] == 'BLOCKED':
+            raise RuntimeError(f'Could not clean up deadline probe {run_id}')
+
+
+def _probe_source_broker_scope(directory: Path) -> bool:
+    from egress import BROKER_DENIED
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+        stream.settimeout(3)
+        stream.connect(str(directory / 'egress.sock'))
+        stream.sendall(b'https://unlisted.example\n')
+        return stream.recv(1) == BROKER_DENIED
+
+
+def _probe_source_namespace(runtime: str, proxy_id: str) -> bool:
+    script = ("from pathlib import Path; "
+              "loopback = {p.name for p in Path('/sys/class/net').iterdir()} == {'lo'}; "
+              "ipv4 = len(Path('/proc/net/route').read_text().splitlines()) == 1; "
+              "ipv6 = all(row.split()[-1] == 'lo' for row in Path('/proc/net/ipv6_route').read_text().splitlines()); "
+              "raise SystemExit(0 if loopback and ipv4 and ipv6 else 1)")
+    return _run(runtime, ['exec', proxy_id, 'python3', '-c', script], timeout=10).returncode == 0
+
+
 def _run_doctor(runtime: str, info: dict, profile: dict) -> dict:
     run_id, work = _new_run(runtime, 'doctor-')
     mounts = [(ENGINE, '/opt/forge/engine', True)]
     checks = {}
     diagnostics = []
+    broker = None
     try:
+        checks['container.worker_deadline'] = _probe_deadline(runtime, profile)
         command = ['python3', '/opt/forge/engine/sandbox_probe.py', '--memory-mib', '2500', '--check-chromium']
         # A local service bound to the runtime bridge gateway proves the browser cannot reach host services.
         gateway = _gateway(runtime)
@@ -1218,29 +1474,26 @@ def _run_doctor(runtime: str, info: dict, profile: dict) -> dict:
         if gateway:
             try:
                 probe_server = _ProbeTCPServer((gateway, 0), _ProbeHandler)
+                with socket.create_connection(probe_server.server_address, timeout=2):
+                    pass
                 probe_thread = threading.Thread(target=probe_server.serve_forever, daemon=True)
                 probe_thread.start()
                 probe_url = f'{gateway}:{probe_server.server_port}'
                 command.extend(['--host-target', probe_url])
             except OSError:
+                if probe_server:
+                    probe_server.server_close()
                 probe_server = None
         try:
-            result = _run(runtime, _create_args(runtime, run_id, 'browser', profile['image_id'], 'none',
-                                                2500, CPU_LIMIT, PID_LIMIT, mounts,
-                                                {'HOME': '/tmp/forge-home', 'TMPDIR': '/tmp', 'NO_PROXY': '', 'no_proxy': ''},
-                                                command, evidence_tmpfs=True), timeout=40)
-            if result.returncode:
-                raise RuntimeError(result.stderr.strip()[-500:] or 'Could not create isolation probe')
-            browser_id = _container_id(result.stdout)
-            container = _verify_container(runtime, browser_id, 'browser', 'none', profile['image_id'],
-                                          2500, CPU_LIMIT, PID_LIMIT, mounts,
-                                          {'HOME': '/tmp/forge-home', 'TMPDIR': '/tmp', 'NO_PROXY': '', 'no_proxy': ''})
+            env = {'HOME': '/tmp/forge-home', 'TMPDIR': '/tmp', 'NO_PROXY': '', 'no_proxy': ''}
+            browser_id, container = _create(runtime, run_id, 'browser', profile, 'none', 2500, CPU_LIMIT,
+                                            PID_LIMIT, mounts, env, command, evidence_tmpfs=True)
             checks.update({'container.' + key: value for key, value in container['checks'].items()})
             started = _run(runtime, ['start', '--attach', browser_id], timeout=40)
             probe = _probe_output(started)
-            checks.update({'network.' + key: value for key, value in probe['checks'].items()
-                           if key != 'chromium_sandbox_works'})
-            checks['network.host_gateway_probe'] = bool(gateway and probe['checks'].get('host_gateway_blocked'))
+            checks.update({'network.' + key: probe['checks'].get(key) is True for key in ISOLATION_CHECKS})
+            checks['network.probe_exit'] = probe['exit_code'] == 0
+            checks['network.host_gateway_probe'] = bool(probe_url and probe['checks'].get('host_gateway_blocked') is True)
             checks['network.chromium_sandbox'] = probe['checks'].get('chromium_sandbox_works') is True
             if not checks['network.chromium_sandbox']:
                 error = str(probe.get('chromium_error', '')).lower()
@@ -1248,51 +1501,66 @@ def _run_doctor(runtime: str, info: dict, profile: dict) -> dict:
                     diagnostics.append('Chromium could not start its required user-namespace sandbox under this runtime profile; keep Chromium Sandbox enabled and change the runtime/kernel policy before retrying.')
                 else:
                     diagnostics.append('Chromium Sandbox startup could not be verified under this runtime profile.')
-            _run(runtime, ['rm', browser_id], timeout=15)
+            removed = _run(runtime, ['rm', browser_id], timeout=15)
+            if removed.returncode:
+                raise RuntimeError('Could not remove the browser isolation probe before starting the source probe.')
         finally:
             if probe_server:
                 probe_server.shutdown(); probe_server.server_close()
             if probe_thread:
                 probe_thread.join(timeout=2)
-        path_report, path_resources = _probe_proxy_paths(runtime, profile)
-        checks['proxy.replica_preview_path'] = path_report['checks'].get('proxy_path_works') is True
-        checks['proxy.direct_network_still_blocked'] = all(
-            value for key, value in path_report['checks'].items()
-            if key.endswith('_blocked') or key.startswith('no_')
+        path_report = _probe_proxy_paths(runtime, profile)
+        checks['proxy.replica_preview_path'] = _probe_passed(path_report, 'proxy_path_works')
+        checks['proxy.direct_network_still_blocked'] = _probe_passed(
+            path_report, *ISOLATION_CHECKS, 'denied_targets_blocked', 'unauthorized_preview_target_blocked'
         )
         checks['proxy.replica_container_config'] = path_report.get('container_profile', False)
-        resources = []
+        checks['proxy.replica_cleanup'] = path_report.get('cleanup') is True
         # External connectivity is exercised only through the controlled proxy and uses a credential-free HEAD.
         try:
-            proxy_id, proxy_sock, _ = _start_proxy(runtime, run_id, work, profile, 'source')
-            resources.append(proxy_id)
+            allowed_origins = (SOURCE_PROBE_ORIGIN,)
+            broker, broker_dir = _start_source_broker(run_id, allowed_origins, PROBE_DEADLINE)
+            proxy_id, proxy_sock, proxy_audit = _start_proxy(runtime, run_id, work, profile, 'source',
+                                                            allowed_origins=allowed_origins, broker_dir=broker_dir)
+            checks['proxy.source_namespace'] = _probe_source_namespace(runtime, proxy_id)
+            checks['proxy.source_broker_scope'] = _probe_source_broker_scope(broker_dir)
             pub_mounts = [(ENGINE, '/opt/forge/engine', True), (proxy_sock.parent, '/run/forge-proxy', True)]
             pub_env = {'HOME': '/tmp/forge-home', 'TMPDIR': '/tmp', 'NO_PROXY': '', 'no_proxy': '',
                        'FORGE_PROXY_SOCKET': '/run/forge-proxy/proxy.sock'}
             pub_id, _ = _create(runtime, run_id, 'browser', profile, 'none', 2500, CPU_LIMIT, PID_LIMIT,
                                 pub_mounts, pub_env,
                                 ['python3', '/opt/forge/engine/sandbox_probe.py', '--proxy-socket', pub_env['FORGE_PROXY_SOCKET'],
-                                 '--url', 'https://example.com/', '--method', 'HEAD',
+                                 '--url', SOURCE_PROBE_URL, '--method', 'HEAD',
                                  '--deny-url', 'http://127.0.0.1:80/',
                                  '--deny-url', 'http://192.168.1.1:80/',
                                  '--deny-url', 'http://169.254.169.254:80/',
                                  '--deny-url', 'http://[fd00:ec2::254]:80/',
                                  '--deny-url', 'http://localhost:80/'], evidence_tmpfs=True)
-            resources.append(pub_id)
             public_result = _run(runtime, ['start', '--attach', pub_id], timeout=30)
             public_report = _probe_output(public_result)
-            checks['proxy.authorized_public_https'] = public_report['checks'].get('proxy_path_works') is True
-            checks['proxy.browser_direct_egress_blocked'] = public_report['checks'].get('public_ipv4_tcp_blocked') is True
-            checks['proxy.forbidden_destinations_blocked'] = public_report['checks'].get('denied_targets_blocked') is True
-        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired, json.JSONDecodeError):
-            checks['proxy.authorized_public_https'] = False
-            checks['proxy.browser_direct_egress_blocked'] = False
-            checks['proxy.forbidden_destinations_blocked'] = False
+            checks['proxy.authorized_public_https'] = _probe_passed(public_report, 'proxy_path_works')
+            checks['proxy.browser_direct_egress_blocked'] = _probe_passed(public_report, *ISOLATION_CHECKS)
+            checks['proxy.forbidden_destinations_blocked'] = _probe_passed(public_report, 'denied_targets_blocked')
+            if not checks['proxy.authorized_public_https']:
+                status = (public_report.get('proxy') or {}).get('status')
+                detail = public_report.get('proxy_error') or f'HTTP status {status}'
+                diagnostics.append(f'Source HTTPS probe: {str(detail)[:200]}')
+                authority = SOURCE_PROBE_ORIGIN.removeprefix('https://') + ':443'
+                for entry in _read_audit(proxy_audit):
+                    denial = entry.get('blocked', '')
+                    if denial.startswith(f'CONNECT {authority}: '):
+                        diagnostics.append(f'Source proxy audit: {denial}')
+                        break
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+            diagnostics.append(f'Source egress probe: {exc}')
         return {'checks': checks, 'diagnostics': diagnostics, 'runtime': info, 'image': profile.get('image_id'),
-                'public_probe': 'HEAD https://example.com/ via proxy; no cookies or request body'}
+                'public_probe': f'HEAD {SOURCE_PROBE_URL} via proxy; no cookies or request body'}
     finally:
-        if work.exists():
-            cleanup(runtime, run_id)
+        try:
+            if broker:
+                _stop_process(broker)
+        finally:
+            checks['container.probe_cleanup'] = cleanup(runtime, run_id)['status'] in ('CLEANED', 'NOOP')
 
 
 def doctor(runtime: str | None = None) -> dict:
@@ -1316,10 +1584,18 @@ def doctor(runtime: str | None = None) -> dict:
             return {'status': 'BLOCKED', 'runtime': selected, 'mode': info['mode'], 'supported': False,
                     'profile': {'verified': False}, 'checks': {'runtime': info, 'image': image_checks},
                     'reason': 'Sandbox image or build inputs differ from the recorded lock.'}
+        observation = _verification(selected, profile, info)
         results = _run_doctor(selected, info, profile)
+        for check in SOURCE_EGRESS_CHECKS:
+            results['checks'].setdefault(check, False)
+        latest = _runtime_info(selected)
+        results['checks']['engine.inputs_stable'] = observation == _verification(selected, profile, info)
+        results['checks']['runtime.identity_stable'] = latest.get('eligible') is True and all(
+            latest.get(key) == info.get(key) for key in ('mode', 'version', 'endpoint', 'runtime_identity')
+        )
         checks = {'runtime': info, 'image': image_checks, **results['checks']}
         supported = all(value is True for value in results['checks'].values()) and all(image_checks.values())
-        _record_verification(selected, profile, info, supported)
+        _record_verification(selected, profile, info, supported, observation)
         failed = [key for key, value in results['checks'].items() if value is not True]
         reason = 'All disposable container checks passed.' if supported else 'Failed checks: ' + ', '.join(failed)
         if results.get('diagnostics'):
@@ -1328,6 +1604,7 @@ def doctor(runtime: str | None = None) -> dict:
             reason += '; capture remains blocked.'
         return {'status': 'OK' if supported else 'BLOCKED', 'runtime': selected, 'mode': info['mode'],
                 'version': info.get('version'), 'supported': supported,
+                'source_capture': {'supported': supported, 'reason': None if supported else SOURCE_EGRESS_BLOCKED},
                 'profile': {'verified': supported, 'image_id': profile['image_id'],
                             'base_digest': profile.get('base_digest')},
                 'checks': checks,
@@ -1395,7 +1672,8 @@ def setup(runtime: str | None = None) -> dict:
         result = doctor(selected)
         return {'status': result['status'], 'runtime': selected, 'changed': changed,
                 'profile': result.get('profile', {'verified': False}),
-                'checks': result.get('checks', {}), 'reason': result.get('reason', 'Sandbox setup completed.')}
+                'checks': result.get('checks', {}), 'diagnostics': result.get('diagnostics', []),
+                'reason': result.get('reason', 'Sandbox setup completed.')}
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
         return {'status': 'BLOCKED', 'runtime': runtime or 'unknown', 'changed': False,
                 'profile': {'verified': False}, 'reason': str(exc)[:500]}
@@ -1403,8 +1681,10 @@ def setup(runtime: str | None = None) -> dict:
 
 def live_capture_status() -> dict:
     result = doctor()
-    return {'status': result['status'], 'runtime': result.get('runtime'), 'supported': result.get('supported', False),
-            'profile': result.get('profile', {'verified': False}), 'reason': result.get('reason', 'Sandbox unavailable.')}
+    supported = result.get('source_capture', {}).get('supported') is True
+    return {'status': 'OK' if supported else 'BLOCKED', 'runtime': result.get('runtime'), 'supported': supported,
+            'profile': result.get('profile', {'verified': False}),
+            'reason': result.get('reason', 'Sandbox unavailable.')}
 
 
 def fixture_capture_status() -> dict:
@@ -1435,16 +1715,8 @@ def assert_worker_isolation() -> None:
     except ValueError as exc:
         raise ValueError('BLOCKED: invalid sandbox memory limit') from exc
     checks = inspect_profile(memory_mib)
-    required = ('no_non_loopback_interface', 'no_ipv4_routes', 'no_ipv6_external_routes',
-                'public_ipv4_tcp_blocked', 'public_dns_tcp_blocked', 'host_loopback_blocked',
-                'private_ipv4_blocked', 'metadata_ipv4_blocked', 'metadata_ipv4_alt_blocked',
-                'public_ipv6_tcp_blocked', 'metadata_ipv6_blocked', 'direct_udp_dns_blocked',
-                'direct_udp_quic_blocked', 'home_credentials_absent', 'capabilities_dropped',
-                'no_new_privileges', 'seccomp_active', 'root_filesystem_read_only',
-                'engine_mount_read_only', 'runtime_socket_absent', 'memory_limit_enforced',
-                'pid_limit_enforced', 'cpu_limit_enforced')
-    if not all(checks.get(key) for key in required):
-        missing = ', '.join(key for key in required if not checks.get(key))
+    missing = ', '.join(key for key in ISOLATION_CHECKS if checks.get(key) is not True)
+    if missing:
         raise ValueError(f'BLOCKED: sandbox worker failed kernel isolation checks: {missing}')
     if not os.environ.get('FORGE_PROXY_SOCKET') and os.environ.get('FORGE_CAPTURE_FIXTURE') != '1':
         raise ValueError('BLOCKED: live sandbox worker has no controlled proxy socket.')

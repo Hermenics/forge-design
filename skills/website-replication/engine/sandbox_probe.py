@@ -13,6 +13,19 @@ from pathlib import Path
 from forwarder import proxy_forwarder
 
 
+ISOLATION_CHECKS = (
+    'no_non_loopback_interface', 'no_ipv4_routes', 'no_ipv6_external_routes',
+    'public_ipv4_tcp_blocked', 'public_dns_tcp_blocked', 'host_loopback_blocked',
+    'private_ipv4_blocked', 'metadata_ipv4_blocked', 'metadata_ipv4_alt_blocked',
+    'public_ipv6_tcp_blocked', 'metadata_ipv6_blocked', 'direct_udp_dns_blocked',
+    'direct_udp_quic_blocked', 'non_root', 'home_credentials_absent',
+    'capabilities_dropped', 'no_new_privileges', 'seccomp_active',
+    'lsm_confinement_active', 'root_filesystem_read_only', 'engine_mount_read_only',
+    'tmpfs_mounts_hardened', 'runtime_socket_absent', 'memory_limit_enforced',
+    'pid_limit_enforced', 'cpu_limit_enforced', 'file_descriptor_limit_enforced',
+)
+
+
 def _status():
     rows = {}
     for line in Path('/proc/self/status').read_text().splitlines():
@@ -76,6 +89,21 @@ def _mount_options(path):
     return set()
 
 
+def _lsm_enforcing():
+    try:
+        apparmor = Path('/proc/self/attr/apparmor/current').read_text().strip()
+        if apparmor.endswith(' (enforce)') and not apparmor.startswith('unconfined'):
+            return True
+    except OSError:
+        pass
+    try:
+        context = Path('/proc/self/attr/current').read_text().strip().split(':', 3)
+        return (len(context) == 4 and context[2] not in ('unconfined_t', 'spc_t')
+                and Path('/sys/fs/selinux/enforce').read_text().strip() == '1')
+    except OSError:
+        return False
+
+
 def inspect_profile(memory_mib):
     checks = {}
     names = [name for _, name in socket.if_nameindex()]
@@ -86,7 +114,6 @@ def inspect_profile(memory_mib):
     checks['public_ipv4_tcp_blocked'] = _check_connection('1.1.1.1', 443)
     checks['public_dns_tcp_blocked'] = _check_connection('1.1.1.1', 53)
     checks['host_loopback_blocked'] = _check_connection('127.0.0.1', 22)
-    checks['host_gateway_blocked'] = True
     checks['private_ipv4_blocked'] = _check_connection('192.168.1.1', 80)
     checks['metadata_ipv4_blocked'] = _check_connection('169.254.169.254', 80)
     checks['metadata_ipv4_alt_blocked'] = _check_connection('169.254.170.2', 80)
@@ -112,11 +139,7 @@ def inspect_profile(memory_mib):
     checks['capabilities_dropped'] = status.get('CapEff') == '0000000000000000'
     checks['no_new_privileges'] = status.get('NoNewPrivs') == '1'
     checks['seccomp_active'] = status.get('Seccomp') == '2'
-    try:
-        lsm = Path('/proc/self/attr/current').read_text().strip().lower()
-    except OSError:
-        lsm = ''
-    checks['lsm_confinement_active'] = bool(lsm and lsm != 'unconfined' and not lsm.startswith('unconfined '))
+    checks['lsm_confinement_active'] = _lsm_enforcing()
     checks['root_filesystem_read_only'] = bool(os.statvfs('/').f_flag & os.ST_RDONLY)
     checks['engine_mount_read_only'] = _mount_readonly('/opt/forge/engine')
     checks['tmpfs_mounts_hardened'] = all(
@@ -130,9 +153,12 @@ def inspect_profile(memory_mib):
     pids = _read_limit('pids.max')
     cpu_path = Path('/sys/fs/cgroup/cpu.max')
     cpu = cpu_path.read_text().strip().split() if cpu_path.exists() else []
-    checks['memory_limit_enforced'] = memory is not None and memory <= memory_mib * 1024**2
-    checks['pid_limit_enforced'] = pids is not None and pids <= 256
-    checks['cpu_limit_enforced'] = len(cpu) == 2 and cpu[0] != 'max' and int(cpu[0]) <= 200000 and int(cpu[1]) > 0
+    checks['memory_limit_enforced'] = memory is not None and 0 < memory <= memory_mib * 1024**2
+    checks['pid_limit_enforced'] = pids is not None and 0 < pids <= 256
+    checks['cpu_limit_enforced'] = (
+        len(cpu) == 2 and cpu[0].isdigit() and cpu[1].isdigit()
+        and 0 < int(cpu[0]) <= 2 * int(cpu[1])
+    )
     nofile_soft, nofile_hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     checks['file_descriptor_limit_enforced'] = 0 < nofile_soft <= 256 and 0 < nofile_hard <= 256
     return checks

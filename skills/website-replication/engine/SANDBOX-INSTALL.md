@@ -17,12 +17,9 @@ The base image pull/build needs registry and package-index access. Captures do n
 
 ## Run capture
 
-The capture command automatically creates and checks its per-run resources:
+The capture command creates and checks its per-run resources. Live source capture also requires `source_capture.supported: true` in the current doctor output. The source proxy has the same network mode as the browser. It reaches the host broker through only its run's Unix socket.
 
 ```sh
-python engine/forge.py capture https://authorized.example/ \
-  --side source --strategy import --authorized --sandbox required \
-  --out .forge-replication/source
 python engine/forge.py capture http://127.0.0.1:4173/ \
   --side replica --strategy import --authorized --sandbox required \
   --out .forge-replication/replica

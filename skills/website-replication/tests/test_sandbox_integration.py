@@ -43,6 +43,7 @@ class SandboxNetworkIntegrationTests(unittest.TestCase):
             'network.metadata_ipv4_blocked', 'network.metadata_ipv6_blocked',
             'network.host_gateway_probe',
             'proxy.replica_preview_path', 'proxy.direct_network_still_blocked',
+            'proxy.source_namespace', 'proxy.source_broker_scope',
             'proxy.authorized_public_https', 'proxy.browser_direct_egress_blocked',
             'proxy.forbidden_destinations_blocked',
             'network.runtime_socket_absent', 'network.home_credentials_absent',
@@ -50,7 +51,7 @@ class SandboxNetworkIntegrationTests(unittest.TestCase):
             'network.file_descriptor_limit_enforced',
             'container.memory_limit', 'container.cpu_limit', 'container.pid_limit',
             'container.file_descriptor_limit',
-            'container.evidence_inode_quota',
+            'container.evidence_inode_quota', 'container.worker_deadline',
         ):
             with self.subTest(check=key):
                 self.assertIs(checks.get(key), True, f'{key}: {checks.get(key)!r}')
@@ -101,7 +102,22 @@ with egress() as proxy:
     def test_chromium_sandbox_is_usable(self):
         self.assertIs(self.doctor_report['checks'].get('network.chromium_sandbox'), True)
 
-    def test_sigkill_supervisor_orphan_is_recovered(self):
+    def test_source_broker_has_its_own_deadline(self):
+        with tempfile.TemporaryDirectory(prefix='forge-broker-test-') as directory:
+            path = Path(directory) / 'egress.sock'
+            broker = subprocess.Popen([
+                sys.executable, str(ENGINE / 'source_broker.py'),
+                '--socket', str(path), '--origin', 'https://docs.example', '--deadline', '3',
+            ])
+            try:
+                sandbox._wait_socket(path, process=broker)
+                self.assertTrue(sandbox._probe_source_broker_scope(Path(directory)))
+                self.assertEqual(broker.wait(timeout=6), -signal.SIGALRM)
+                self.assertTrue(path.is_socket())
+            finally:
+                sandbox._stop_process(broker)
+
+    def test_sigkill_supervisor_workers_expire_before_orphan_recovery(self):
         script = r'''import sys, time
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
@@ -111,13 +127,16 @@ profile, checks = sandbox._profile(runtime)
 run_id, work = sandbox._new_run(runtime, 'kill-test-')
 mounts = [(sandbox.ENGINE, '/opt/forge/engine', True)]
 env = {'HOME': '/tmp/forge-home', 'TMPDIR': '/tmp'}
-container_id, _ = sandbox._create(runtime, run_id, 'browser', profile, 'none', 256, 1, 64,
-                                  mounts, env, ['python3', '-c', 'import time; time.sleep(600)'],
-                                  evidence_tmpfs=True)
-started = sandbox._start(runtime, container_id)
-if started.returncode:
-    raise SystemExit(started.stderr or 'container failed to start')
-print(run_id, flush=True)
+ids = []
+for component in ('browser', 'proxy'):
+    container_id, _ = sandbox._create(runtime, run_id, component, profile, 'none', 256, 1, 64,
+                                      mounts, env, ['/usr/bin/sleep', '30'],
+                                      evidence_tmpfs=component == 'browser', deadline=8)
+    started = sandbox._start(runtime, container_id)
+    if started.returncode:
+        raise SystemExit(started.stderr or 'container failed to start')
+    ids.append(container_id)
+print(' '.join([run_id, *ids]), flush=True)
 time.sleep(600)
 '''
         process = subprocess.Popen([sys.executable, '-c', script, str(ENGINE), self.runtime],
@@ -126,10 +145,19 @@ time.sleep(600)
         try:
             ready, _, _ = select.select([process.stdout], [], [], 30)
             self.assertTrue(ready, 'orphan test supervisor did not start its disposable container')
-            run_id = process.stdout.readline().strip()
+            identifiers = process.stdout.readline().split()
+            if len(identifiers) != 3:
+                _, diagnostics = process.communicate(timeout=5)
+                self.fail(f'Orphan test supervisor did not report its workers: {diagnostics.strip()}')
+            run_id, browser_id, proxy_id = identifiers
             self.assertRegex(run_id, r'^kill-test-[0-9a-f]{20}$')
             process.kill()
             process.wait(timeout=5)
+            for container_id in (browser_id, proxy_id):
+                expired = sandbox._run(self.runtime, ['wait', container_id], timeout=15)
+                self.assertEqual((expired.returncode, expired.stdout.strip()), (0, '137'))
+                self.assertFalse(sandbox._container_inspect(self.runtime, container_id)['State']['Running'])
+            self.assertTrue((sandbox._state_dir() / 'runs' / f'{run_id}.json').exists())
             recovered = sandbox._recover_orphans(self.runtime)
             row = next((item for item in recovered if item['run_id'] == run_id), None)
             self.assertIsNotNone(row, f'run {run_id} was not inspected during orphan recovery')
@@ -151,23 +179,30 @@ time.sleep(600)
         if not self.doctor_report.get('supported'):
             self.skipTest(f"NOT RUN: capture profile is blocked: {self.doctor_report.get('reason')}")
         escaped_requests = []
-        escaped = ThreadingHTTPServer(('127.0.0.1', 0), type('EscapedHandler', (BaseHTTPRequestHandler,), {
+        escaped_handler = type('EscapedHandler', (BaseHTTPRequestHandler,), {
             'do_GET': lambda self: (escaped_requests.append(self.path), self.send_response(200), self.end_headers()),
             'log_message': lambda self, *_args: None,
-        }))
+        })
+        escaped_image = ThreadingHTTPServer(('127.0.0.1', 0), escaped_handler)
+        escaped_redirect = ThreadingHTTPServer(('127.0.0.1', 0), escaped_handler)
+        redirect_requests = []
 
-        html = f'''<!doctype html><title>Relay test</title><main>safe preview</main>
-        <img src="http://127.0.0.1:{escaped.server_port}/direct">
+        html = f'''<!doctype html><title>Relay test</title><main>safe preview</main><output></output>
+        <img src="http://127.0.0.1:{escaped_image.server_port}/direct">
         <script>
           fetch('/redirect').catch(() => {{}});
-          try {{ new WebSocket('wss://example.com/forge-replication-test'); }} catch (_) {{}}
+          const socket = new WebSocket('ws://127.0.0.1:{escaped_image.server_port}/socket');
+          socket.addEventListener('close', (event) => {{
+            document.querySelector('output').textContent = 'Socket closed: ' + event.code;
+          }});
         </script>'''.encode()
 
         class PreviewHandler(BaseHTTPRequestHandler):
             def do_GET(self):
                 if self.path == '/redirect':
+                    redirect_requests.append(self.path)
                     self.send_response(302)
-                    self.send_header('Location', f'http://127.0.0.1:{escaped.server_port}/redirect-target')
+                    self.send_header('Location', f'http://127.0.0.1:{escaped_redirect.server_port}/redirect-target')
                     self.send_header('Content-Length', '0')
                     self.end_headers()
                     return
@@ -181,7 +216,7 @@ time.sleep(600)
                 pass
 
         preview = ThreadingHTTPServer(('127.0.0.1', 0), PreviewHandler)
-        for server in (escaped, preview):
+        for server in (escaped_image, escaped_redirect, preview):
             threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             with tempfile.TemporaryDirectory() as folder:
@@ -189,26 +224,48 @@ time.sleep(600)
                 command = [sys.executable, str(ENGINE / 'forge.py'), 'capture',
                            f'http://127.0.0.1:{preview.server_port}/', '--side', 'replica',
                            '--strategy', 'import', '--authorized', '--sandbox', 'required',
-                           '--views', 'desktop', '--deadline', '90', '--out', str(output)]
+                           '--views', 'desktop,mobile', '--deadline', '90', '--out', str(output)]
                 result = subprocess.run(command, capture_output=True, text=True, timeout=120)
                 self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
                 capture = json.loads(result.stdout)
                 manifest = json.loads((output / 'manifest.json').read_text())
-                view = manifest['views']['desktop']
-                self.assertEqual(view['status'], 'captured')
-                self.assertTrue(any(row.get('type') == 'websocket' for row in view['blocked_requests']))
-                self.assertTrue(any(str(escaped.server_port) in row.get('url', '')
-                                    for row in view['blocked_requests']))
+                self.assertEqual(set(manifest['views']), {'desktop', 'mobile'})
+                for name, view in manifest['views'].items():
+                    with self.subTest(view=name):
+                        self.assertEqual(view['status'], 'captured')
+                        self.assertTrue(any(row.get('type') == 'websocket' for row in view['blocked_requests']))
+                        self.assertTrue(any(row.get('type') == 'image'
+                                            and row['url'] == f'http://127.0.0.1:{escaped_image.server_port}'
+                                            for row in view['blocked_requests']))
+                        self.assertFalse(any('Blocked WebSocket' in error for error in view['errors']))
+                        dom = (output / name / 'returned' / 'dom.html').read_text()
+                        self.assertIn('<output>Socket closed: 1008</output>', dom)
+                redirect_origin = f'127.0.0.1:{escaped_redirect.server_port}'
+                self.assertTrue(any(
+                    redirect_origin in row.get('url', '') or redirect_origin in row.get('blocked', '')
+                    for view in manifest['views'].values()
+                    for row in view['blocked_requests'] + view['proxy_failures']
+                ))
+                self.assertGreaterEqual(len(redirect_requests), 2)
                 self.assertEqual(escaped_requests, [])
                 resources = sandbox.inspect(self.runtime, capture['run_id'])
                 self.assertEqual(resources['status'], 'OK')
                 self.assertEqual(resources['containers'], [])
         finally:
-            for server in (preview, escaped):
+            for server in (preview, escaped_image, escaped_redirect):
                 server.shutdown()
                 server.server_close()
 
     def test_sigterm_cleans_the_active_run(self):
+        self.assert_interrupted_run_is_cleaned(signal.SIGTERM)
+
+    def test_sigint_cleans_the_active_run(self):
+        self.assert_interrupted_run_is_cleaned(signal.SIGINT)
+
+    def test_sigkill_real_capture_recovers_private_stage(self):
+        self.assert_interrupted_run_is_cleaned(signal.SIGKILL)
+
+    def assert_interrupted_run_is_cleaned(self, signum):
         if not self.doctor_report.get('supported'):
             self.skipTest(f"NOT RUN: capture profile is blocked: {self.doctor_report.get('reason')}")
         request_started = threading.Event()
@@ -235,34 +292,46 @@ time.sleep(600)
         run_dir = sandbox._state_dir() / 'runs'
         before = {path.name for path in run_dir.glob('*.json')}
         with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / 'capture'
             command = [sys.executable, str(ENGINE / 'forge.py'), 'capture',
                        f'http://127.0.0.1:{server.server_port}/', '--side', 'replica',
                        '--strategy', 'import', '--authorized', '--sandbox', 'required',
-                       '--views', 'desktop,mobile', '--deadline', '90', '--out', str(Path(folder) / 'capture')]
+                       '--views', 'desktop,mobile', '--deadline', '90', '--out', str(output)]
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            run_id = None
             try:
-                deadline = time.monotonic() + 45
-                active = False
-                while time.monotonic() < deadline:
-                    if process.poll() is not None:
+                active = request_started.wait(timeout=25)
+                self.assertTrue(active, f'capture did not accept an active request before {signum.name}')
+                for path in run_dir.glob('*.json'):
+                    if path.name not in before and sandbox._read_json(path)['owner_pid'] == process.pid:
+                        run_id = path.stem
                         break
-                    resources = sandbox.inspect(self.runtime)
-                    active = bool(resources.get('containers'))
-                    if active and request_started.is_set():
-                        break
-                    time.sleep(0.2)
-                self.assertTrue(active and request_started.is_set(),
-                                'capture did not hold an active sandbox request long enough for SIGTERM')
-                process.send_signal(signal.SIGTERM)
+                self.assertIsNotNone(run_id)
+                resources = sandbox.inspect(self.runtime, run_id)
+                self.assertEqual(resources['status'], 'OK')
+                self.assertEqual({row['component'] for row in resources['containers']}, {'browser', 'proxy'})
+                self.assertEqual(len(list(output.parent.glob('.forge-replication-*'))), 1)
+                process.send_signal(signum)
                 process.wait(timeout=25)
-                self.assertEqual(process.returncode, 128 + signal.SIGTERM)
-                self.assertEqual(sandbox.inspect(self.runtime)['containers'], [])
-                after = {path.name for path in run_dir.glob('*.json')}
-                self.assertEqual(after - before, set(), 'run state survived SIGTERM cleanup')
+                if signum == signal.SIGKILL:
+                    self.assertEqual(process.returncode, -signum)
+                    recoveries = sandbox._recover_orphans(self.runtime)
+                    self.assertIn({'run_id': run_id, 'status': 'CLEANED'}, recoveries)
+                else:
+                    self.assertEqual(process.returncode, 128 + signum)
+                inventory = sandbox.inspect(self.runtime, run_id)
+                self.assertEqual(inventory['status'], 'OK')
+                self.assertEqual(inventory['containers'], [])
+                self.assertFalse((run_dir / f'{run_id}.json').exists())
+                self.assertFalse((run_dir.parent / 'work' / run_id).exists())
+                self.assertFalse((Path('/tmp') / f'forge-v51-{run_id}').exists())
+                self.assertEqual(list(output.parent.iterdir()), [])
             finally:
                 if process.poll() is None:
                     process.kill()
                     process.wait(timeout=5)
+                if run_id and (run_dir / f'{run_id}.json').is_file():
+                    sandbox.cleanup(self.runtime, run_id)
                 for stream in (process.stdout, process.stderr):
                     if stream:
                         stream.close()

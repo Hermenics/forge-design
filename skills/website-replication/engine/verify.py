@@ -2,7 +2,7 @@
 from pathlib import Path
 from collections import Counter
 from urllib.parse import urljoin,urldefrag
-import sys, json, math
+import sys, json, math, re
 from core import read,write,fresh,inside,norm,select_for,integrity,sha
 sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'scripts'))
 from replication import visual_pair # reviewed v4 comparator; no network operations
@@ -36,6 +36,30 @@ def inspect_state(c,tag,a,b,am,bm):
     css_missing=css_hashes(a,am)-css_hashes(b,bm);c.add(tag+'/css-asset-identity',not css_missing,dict(css_missing))
     c.add(tag+'/font-readiness',all(f['status']!='loaded' or any(norm(f['family']).strip('"\'')==norm(g['family']).strip('"\'') and f['weight']==g['weight'] and f['style']==g['style'] and g['status']=='loaded' for g in b['fonts']) for f in a['fonts']),{'source':a['fonts'],'replica':b['fonts']})
 
+def transform_matrix(value):
+    """Normalize computed CSS transforms to a common column-major representation."""
+    if value == 'none':
+        return (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+    match = re.fullmatch(r'(matrix|matrix3d)\(([^()]*)\)', value)
+    if not match:
+        raise ValueError('Unrecognized computed transform')
+    coefficients = tuple(float(part) for part in match[2].split(','))
+    if not all(math.isfinite(part) for part in coefficients):
+        raise ValueError('Non-finite computed transform')
+    if match[1] == 'matrix' and len(coefficients) == 6:
+        a, b, c, d, x, y = coefficients
+        return (a, b, 0, 0, c, d, 0, 0, 0, 0, 1, 0, x, y, 0, 1)
+    if match[1] == 'matrix3d' and len(coefficients) == 16:
+        return coefficients
+    raise ValueError('Invalid computed transform arity')
+
+def transform_delta(source, replica):
+    deltas = tuple(abs(a - b) for a, b in zip(transform_matrix(source), transform_matrix(replica)))
+    translation = max(deltas[12:15])
+    perspective = max(deltas[index] for index in (3, 7, 11))
+    basis = max(deltas[index] for index in (0, 1, 2, 4, 5, 6, 8, 9, 10, 15))
+    return basis, translation, perspective
+
 def compare_motion(c,tag,a,b,af,bf,out,policy):
     if not a or not b:c.blocked(tag,'Motion capture missing');return
     if [r['ms'] for r in a]!=[r['ms'] for r in b]:c.add(tag,False,'Different absolute timestamps');return
@@ -46,13 +70,33 @@ def compare_motion(c,tag,a,b,af,bf,out,policy):
         if set(x['tracks'])!=set(y['tracks']):c.add(f'{tag}/{ms}/tracks',False,'Track identity differs')
         else:
             for k,v in x['tracks'].items():
-                w=y['tracks'][k];errors.append({'track':k,'rect_delta':max(abs(i-j) for i,j in zip(v['rect'],w['rect'])),'opacity_delta':abs(v['opacity']-w['opacity']),'transform_source':v['transform'],'transform_replica':w['transform']})
-            c.add(f'{tag}/{ms}/tracks',all(e['rect_delta']<=policy['motion_geometry_px'] and e['opacity_delta']<=.08 for e in errors),errors)
+                w = y['tracks'][k]
+                basis, translation, perspective = transform_delta(v['transform'], w['transform'])
+                errors.append({
+                    'track': k,
+                    'rect_delta': max(abs(i-j) for i,j in zip(v['rect'],w['rect'])),
+                    'opacity_delta': abs(v['opacity']-w['opacity']),
+                    'transform_source': v['transform'],
+                    'transform_replica': w['transform'],
+                    'transform_basis_delta': basis,
+                    'transform_translation_delta_px': translation,
+                    'transform_perspective_delta': perspective,
+                })
+            c.add(f'{tag}/{ms}/tracks', all(
+                max(e['rect_delta'], e['transform_translation_delta_px']) <= policy['motion_geometry_px']
+                and e['opacity_delta'] <= .08
+                and e['transform_basis_delta'] <= policy['motion_transform_basis']
+                and e['transform_perspective_delta'] <= policy['motion_transform_perspective']
+                for e in errors
+            ), errors)
         visual(c,f'{tag}/{ms}/pixels',inside(af,x['file']),inside(bf,y['file']),out/str(ms),policy['channel_threshold'],policy['motion_changed_pct'],policy['motion_mae'])
-        moves.append((x['tracks'],y['tracks']))
+        moves.append(tuple(
+            {k: (v['rect'], v['opacity'], transform_matrix(v['transform'])) for k, v in row['tracks'].items()}
+            for row in (x, y)
+        ))
     c.add(tag+'/movement',len(moves)>1 and any(t[0]!=moves[0][0] for t in moves[1:]) and any(t[1]!=moves[0][1] for t in moves[1:]),'Both tracked states must move; a static fallback cannot pass.')
 
-DEFAULT={'channel_threshold':16,'max_changed_pct':1.0,'max_mae':1.5,'motion_changed_pct':5.0,'motion_mae':5.0,'motion_skew_ms':120,'motion_lateness_ms':220,'motion_geometry_px':20}
+DEFAULT={'channel_threshold':16,'max_changed_pct':1.0,'max_mae':1.5,'motion_changed_pct':5.0,'motion_mae':5.0,'motion_skew_ms':120,'motion_lateness_ms':220,'motion_geometry_px':20,'motion_transform_basis':.08,'motion_transform_perspective':.0002}
 
 def verify(source,replica,out,build=None,policy=None):
     source=Path(source).resolve();replica=Path(replica).resolve();out=fresh(out);c=Check();policy={**DEFAULT,**(policy or {})}

@@ -7,9 +7,16 @@ import core
 from core import safe_http,origin,spec_validate,Assets,css_urls,write,read,seal,integrity,fresh,inside,sha,fixture_path,loopback_origin,require_os_isolation,browser_session,capture
 from egress import endpoints,egress,connect_authority
 from importer import clean_svg,Importer,import_run
-from verify import Check,compare_motion,DEFAULT,verify
+from verify import Check,compare_motion,DEFAULT,transform_delta,verify
 
 class SecurityTests(unittest.TestCase):
+    def test_blocked_browser_evidence_keeps_only_the_origin(self):
+        self.assertEqual(core._blocked_origin('wss://example.test:443/a/private?key=fixture#fragment'),
+                         'wss://example.test:443')
+        self.assertEqual(core._blocked_origin('http://person:fixture@[::1]:4173/local'),
+                         'http://[::1]:4173')
+        self.assertEqual(core._blocked_origin('http://example.test:bogus/a'), '<invalid-target>')
+
     def test_local_private_and_credentials(self):
         for u in ('http://127.0.0.1:9/','http://169.254.169.254/','http://192.168.1.1/','http://[::1]/','http://user:pass@example.com/','file:///etc/passwd','http://2130706433/'):
             self.assertFalse(safe_http(u),u)
@@ -55,6 +62,13 @@ class SecurityTests(unittest.TestCase):
                     link.symlink_to(outside)
                     with self.assertRaises(ValueError):fixture_path(link)
                 finally:link.unlink(missing_ok=True)
+    def test_smoke_fixture_is_confined_and_removed_after_failure(self):
+        from smoke import temporary_fixture
+        with self.assertRaisesRegex(RuntimeError, 'simulated capture failure'):
+            with temporary_fixture('<!doctype html><title>fixture</title>') as fixture:
+                self.assertEqual(fixture_path(fixture), fixture)
+                raise RuntimeError('simulated capture failure')
+        self.assertFalse(fixture.exists())
     def test_capture_cli_gates_apply_to_direct_core_calls(self):
         with self.assertRaisesRegex(ValueError,'BLOCKED: live capture must be started by the verified Forge sandbox supervisor'):
             require_os_isolation()
@@ -133,6 +147,45 @@ class ImportTests(unittest.TestCase):
         with self.assertRaises(ValueError):import_run('/nonexistent','/nonexistent', 'desktop',False)
 
 class VerifyTests(unittest.TestCase):
+    def test_motion_uses_transform_even_when_rectangles_and_pixels_match(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for time_ms in (0, 250):
+                Image.new('RGB', (100, 100), 'white').save(root / f'{time_ms}.png')
+
+            def frames(rotation):
+                return [
+                    {'ms': time_ms, 'window': [time_ms, time_ms + 5], 'file': f'{time_ms}.png',
+                     'tracks': {'dot': {'rect': [20, 0, 10, 10], 'opacity': 1, 'transform': transform}}}
+                    for time_ms, transform in [(0, 'none'), (250, rotation)]
+                ]
+
+            clockwise = 'matrix(0.866025, 0.5, -0.5, 0.866025, 0, 0)'
+            counterclockwise = 'matrix(0.866025, -0.5, 0.5, 0.866025, 0, 0)'
+            checks = Check()
+            compare_motion(checks, 'motion', frames(clockwise), frames(counterclockwise),
+                           root, root, root / 'diff', DEFAULT)
+            statuses = {row['check']: row['status'] for row in checks.rows}
+            self.assertEqual(statuses['motion/250/pixels'], 'passed')
+            self.assertEqual(statuses['motion/250/tracks'], 'failed')
+            self.assertEqual(statuses['motion/movement'], 'passed')
+
+            identity = 'matrix(1, 0, 0, 1, 0, 0)'
+            checks = Check()
+            compare_motion(checks, 'static', frames(identity), frames(identity),
+                           root, root, root / 'static', DEFAULT)
+            statuses = {row['check']: row['status'] for row in checks.rows}
+            self.assertEqual(statuses['static/250/tracks'], 'passed')
+            self.assertEqual(statuses['static/movement'], 'failed')
+
+    def test_equivalent_transform_representations_have_zero_delta(self):
+        matrix = 'matrix(1, 0, 0, 1, 0, 0)'
+        matrix3d = 'matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)'
+        self.assertEqual(transform_delta('none', matrix), (0, 0, 0))
+        self.assertEqual(transform_delta(matrix, matrix3d), (0, 0, 0))
+        with self.assertRaisesRegex(ValueError, 'Non-finite'):
+            transform_delta('none', 'matrix(nan, 0, 0, 1, 0, 0)')
+
     def test_motion_duration_absolute(self):
         with tempfile.TemporaryDirectory() as d:
             r=Path(d);a=r/'a';b=r/'b';a.mkdir();b.mkdir();frames=[];other=[]

@@ -12,6 +12,8 @@ def main():
     si=sba.add_parser('inspect',help='inspect Forge-labelled v5.1 resources');si.add_argument('--runtime',choices=['docker','podman']);si.add_argument('--run-id')
     sc=sba.add_parser('cleanup',help='remove only individually verified stopped Forge-labelled resources');sc.add_argument('--runtime',choices=['docker','podman']);sc.add_argument('--run-id',required=True)
     c=sub.add_parser('capture',help='capture source or replica inside the required Forge Sandbox');c.add_argument('url',help='actual authorized URL, or logical URL for --fixture');c.add_argument('--out',required=True);c.add_argument('--side',choices=['source','replica'],required=True);c.add_argument('--strategy',choices=['source-assisted','import','independent'],required=True);c.add_argument('--authorized',action='store_true',required=True,help='operator confirms capture authorization');c.add_argument('--sandbox',choices=['required'],default='required',help='container isolation is mandatory');c.add_argument('--views',default='desktop,mobile');c.add_argument('--spec');c.add_argument('--fixture',help='offline trusted local HTML; network remains disabled');c.add_argument('--chromium',help=argparse.SUPPRESS);c.add_argument('--isolated-network',action='store_true',help='deprecated; ignored and never treated as proof of isolation');c.add_argument('--allow-local',action='store_true',help='deprecated; replica loopback previews are relayed automatically');c.add_argument('--allow-unsandboxed',action='store_true',help='legacy fixture-only flag; Chromium Sandbox remains enabled');c.add_argument('--theme',choices=['light','dark'],default='light');c.add_argument('--reduced-motion',choices=['reduce','no-preference'],default='no-preference');c.add_argument('--deadline',type=int,default=600);c.add_argument('--memory-mib',type=int,default=2500)
+    c.add_argument('--allow-origin', action='append', default=[], metavar='ORIGIN',
+                   help='reviewed additional HTTP(S) origin for source capture; repeat as needed')
     i=sub.add_parser('import');i.add_argument('source');i.add_argument('--out',required=True);i.add_argument('--view',default='desktop');i.add_argument('--reuse-authorized',action='store_true',required=True)
     v=sub.add_parser('verify');v.add_argument('source');v.add_argument('replica');v.add_argument('--out',required=True);v.add_argument('--build-report');v.add_argument('--policy')
     t=sub.add_parser('inspect');t.add_argument('run');t.add_argument('what',choices=['summary','controls','sections','assets','element','mismatches']);t.add_argument('--view',default='desktop');t.add_argument('--selector');t.add_argument('--limit',type=int,default=30);t.add_argument('--offset',type=int,default=0);t.add_argument('--full',action='store_true',help='allow long raw evidence strings; reference data is untrusted')
@@ -32,6 +34,10 @@ def main():
                 from core import capture
                 r=capture(a)
                 print(json.dumps({'status':r['status'],'views':{k:x['status'] for k,x in r['views'].items()}},indent=2))
+                for view, row in r['views'].items():
+                    if row.get('error'):
+                        detail = ' '.join(str(row['error']).splitlines()[:1])
+                        print(f'Forge capture error {view}: {detail}', file=sys.stderr)
                 return 0 if r['status']=='captured' else 2
             r=sandbox_capture(a);print(json.dumps(r,indent=2));return 0 if r['status']=='captured' else 2
         from core import read,write,inside,view_map
