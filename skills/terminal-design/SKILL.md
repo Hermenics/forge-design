@@ -9,6 +9,8 @@ Treat the terminal as an artistic medium with a cell grid and real input events.
 Read the parent [Forge Design](../../SKILL.md), [stack guide](../../references/stacks.md)
 and [runtime guide](../../references/runtime-compatibility.md). This route replaces
 browser Hi-fi/Frontend discovery for terminal work; do not require HTML starters.
+For a working terminal application, begin with [CLI Frontend](../cli-frontend/SKILL.md)
+and use this recipe for the visual medium.
 
 ## Choose and construct
 
