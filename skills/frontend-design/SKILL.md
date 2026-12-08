@@ -57,3 +57,10 @@ when alternatives are requested, then preserve the selected direction. Adjust
 implementation complexity to the actual design, reusing the project's components
 and dependencies. Deliver a running interface and inspect its real states using
 [Visual verification](../../references/visual-verification.md).
+
+For recurring work, give space and emphasis to the active item, its outcome,
+and the next meaningful action. A blocking decision or failed step changes
+the visual priority. When reflow, navigation or a collapsed panel conceals
+details, preserve a concise status and a direct way to reach the relevant
+item. Where a decision has consequences, show what it affects and what changes
+if the user proceeds before putting the action in front of them.
