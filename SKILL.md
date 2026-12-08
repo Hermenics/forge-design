@@ -24,9 +24,10 @@ This folder is the complete skill package. Resolve all paths relative to this
    Inspect provided files, code, brand assets, references, and design-system
    templates before choosing a direction. Ask only for information that changes
    the result; do not ask again for choices already settled by the brief.
-3. Choose the recipe by medium. When Forge Design receives only a website URL, default to reproducing its frontend unless surrounding context indicates another intent. For URL-driven reproduction, read [Website replication](~/forge-design/skills/website-replication/SKILL.md) and preserve the reference rather than inventing a new visual direction. Use [Terminal design](~/forge-design/skills/terminal-design/SKILL.md)
-   for CLI/TUI; use [Hi-fi design](~/forge-design/skills/hi-fi-design/SKILL.md) for interface
-   discovery. Documents, decks, video, 3D and other media use their own recipes,
+3. Choose the recipe by medium. When Forge Design receives only a website URL, default to reproducing its frontend unless surrounding context indicates another intent. For URL-driven reproduction, read [Website replication](~/forge-design/skills/website-replication/SKILL.md) and preserve the reference rather than inventing a new visual direction. Use [CLI Frontend](~/forge-design/skills/cli-frontend/SKILL.md) for terminal applications
+   and [Terminal design](~/forge-design/skills/terminal-design/SKILL.md) for expressive terminal output,
+   artwork and animation. Use [Hi-fi design](~/forge-design/skills/hi-fi-design/SKILL.md) for other
+   interface discovery. Documents, decks, video, 3D and other media use their own recipes,
    not a compulsory interface workflow. For new visual languages, brand extensions
    or substantial redesigns, read [Art direction](~/forge-design/references/art-direction.md),
    regardless of whether a brand already exists. Small edits and exports do not
@@ -34,7 +35,7 @@ This folder is the complete skill package. Resolve all paths relative to this
 4. Choose a coherent visual system from the brief: hierarchy, type or glyph
    vocabulary, palette, spacing, material and interaction. Distinguish faithful
    reproduction, creative extension and new direction. Read
-   [Frontend design](~/forge-design/skills/frontend-design/SKILL.md) for interface-specific
+   [Frontend design](~/forge-design/skills/frontend-design/SKILL.md) for graphical interface
    aesthetics. For explorations, use [Options](~/forge-design/skills/options/SKILL.md), preserving
    stable option IDs and comparing coherent directions with equivalent content.
 5. Read the relevant starter's `BEGIN USAGE` block and reuse it when compatible
@@ -174,7 +175,8 @@ environment-specific steps; browser examples never mandate a stack migration.
 
 | Request | Read |
 | --- | --- |
-| CLI/TUI, terminal artwork or interactive ASCII animation | [Terminal design](~/forge-design/skills/terminal-design/SKILL.md) |
+| Interactive CLI, TUI or terminal application frontend | [CLI Frontend](~/forge-design/skills/cli-frontend/SKILL.md) |
+| Expressive terminal output, artwork or animation | [Terminal design](~/forge-design/skills/terminal-design/SKILL.md) |
 | Create, edit or review a slide presentation | [Slide design](~/forge-design/skills/slide-design/SKILL.md) |
 | Paged document or report | [Make a doc](~/forge-design/skills/make-a-doc/SKILL.md) |
 | Working app prototype | [Interactive prototype](~/forge-design/skills/interactive-prototype/SKILL.md) |
