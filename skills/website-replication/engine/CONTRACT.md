@@ -40,6 +40,8 @@ Use `tests/fixtures/spec.json` as an executable example. Discovery can run witho
 
 Visibility assertions take their screenshots after the browser has settled active CSS transitions and rechecked the expected state. An explicit motion sample still runs at its requested times before the settled checkpoint.
 
+The verifier checks for unsupported surfaces in initial, returned, scroll and interaction states. A surface first seen after a user action still requires specialized evidence.
+
 ```json
 {
   "coverage": {

@@ -27,7 +27,7 @@ def temporary_fixture(html):
         path.unlink(missing_ok=True)
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--out',required=True);p.add_argument('--phase',choices=['all','source','replica','negative','import'],default='all');a=p.parse_args();r=Path(a.out).resolve();r.mkdir(parents=True,exist_ok=True)
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--out',required=True);p.add_argument('--phase',choices=['all','source','replica','negative','import','dynamic-surface'],default='all');a=p.parse_args();r=Path(a.out).resolve();r.mkdir(parents=True,exist_ok=True)
     def capture(side, file, out, *, behavior=True):
         args = ['capture', URL, '--side', side, '--fixture', file, '--out', out,
                 '--authorized', '--strategy', 'import', '--sandbox', 'required']
@@ -48,6 +48,30 @@ def main():
         for v in ('desktop','mobile'):
             for k in ('initial/literal','cases/menu','cases/move/motion/250/tracks'):assert f'{v}/{k}' in fail,(v,k)
         print('NEGATIVE OK (content, menu, timing differences rejected)',flush=True)
+    if a.phase in ('all', 'dynamic-surface'):
+        canvas_on_interaction = """
+        document.getElementById('open').addEventListener('click', () => {
+            if (document.getElementById('menu-canvas')) return;
+            const canvas = document.createElement('canvas');
+            canvas.id = 'menu-canvas';
+            canvas.width = canvas.height = 24;
+            canvas.getContext('2d').fillRect(0, 0, 12, 12);
+            document.getElementById('panel').append(canvas);
+        });
+        """
+        text = (FIX/'site.html').read_text().replace('</script>', canvas_on_interaction + '</script>')
+        with temporary_fixture(text) as fixture:
+            capture('source', fixture, r/'dynamic-source')
+            capture('replica', fixture, r/'dynamic-replica')
+        if not (r/'build.json').exists():
+            run(['build-check','--out',r/'build.json','--cwd',SKILL,'--',sys.executable,'-m','py_compile',str(CLI)])
+        run(['verify',r/'dynamic-source',r/'dynamic-replica','--build-report',r/'build.json',
+             '--out',r/'dynamic-report'], 3)
+        rows = read(r/'dynamic-report'/'report.json')['checks']
+        for view in ('desktop', 'mobile'):
+            blocked = next(x for x in rows if x['check'] == f'{view}/special-surfaces')
+            assert blocked['status'] == 'blocked' and '/cases/menu/' in blocked['detail']['source']['state'], blocked
+        print('DYNAMIC SURFACE OK (interaction-inserted canvas requires specialized evidence)', flush=True)
     if a.phase in ('all','import'):
         base=r/'imported';run(['import',r/'source','--out',base,'--reuse-authorized']);rep=read(base/'import-report.json');assert rep['status']=='static-baseline-only' and len(rep['assets'])==4 and not rep['missing'],rep
         html=(base/'index.html').read_text();assert '<script' not in html and '#hero p' in html

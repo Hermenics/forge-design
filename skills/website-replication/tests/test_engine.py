@@ -13,7 +13,8 @@ from verify import Check,compare_motion,DEFAULT,transform_delta,verify
 class SecurityTests(unittest.TestCase):
     def test_capture_browser_combines_feature_disables_with_existing_flags(self):
         active = capture_flags(['--headless', '--disable-features=One,Two', '--disable-features=Two,Three'])
-        self.assertEqual(active, ['--headless', '--disable-features=One,Two,Three,AimEnabled'])
+        self.assertEqual(active, ['--headless',
+                                 '--disable-features=One,Two,Three,AimEnabled,AutofillServerCommunication'])
 
     def test_blocked_browser_evidence_keeps_only_the_origin(self):
         self.assertEqual(core._blocked_origin('wss://example.test:443/a/private?key=fixture#fragment'),

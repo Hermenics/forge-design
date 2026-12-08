@@ -126,8 +126,15 @@ def verify(source,replica,out,build=None,policy=None):
         c.add(tag+'/environment',av['viewport']==bv['viewport'] and av['environment']==bv['environment'])
         c.add(tag+'/capture-complete',not any(x.get('truncated') or x.get('coverage_limited') or x.get('warnings') or x.get('errors') or x.get('blocked_requests') or x.get('proxy_failures') for x in (av,bv)),{'source':{k:av.get(k) for k in ('warnings','errors','blocked_requests','proxy_failures','coverage_limited','truncated')},'replica':{k:bv.get(k) for k in ('warnings','errors','blocked_requests','proxy_failures','coverage_limited','truncated')}})
         aa=source/v;bb=replica/v;maps=(am['by_view'].get(v,{}),bm['by_view'].get(v,{}))
+        special_surfaces = {}
         def state_pair(p,q,label):
-            x=read(p/'state.json');y=read(q/'state.json');inspect_state(c,label,x,y,*maps);visual(c,label+'/pixels',p/'screen.png',q/'screen.png',out/label,policy['channel_threshold'],policy['max_changed_pct'],policy['max_mae'])
+            x = read(p/'state.json')
+            y = read(q/'state.json')
+            for side, state in (('source', x), ('replica', y)):
+                if state.get('unsupported'):
+                    special_surfaces.setdefault(side, {'state': label, 'elements': state['unsupported'][:30]})
+            inspect_state(c,label,x,y,*maps)
+            visual(c,label+'/pixels',p/'screen.png',q/'screen.png',out/label,policy['channel_threshold'],policy['max_changed_pct'],policy['max_mae'])
         c.guard(tag+'/initial',lambda:state_pair(aa/'initial',bb/'initial',tag+'/initial'))
         c.guard(tag+'/returned',lambda:state_pair(aa/'returned',bb/'returned',tag+'/returned'))
         def fonts():
@@ -180,8 +187,9 @@ def verify(source,replica,out,build=None,policy=None):
                 c.guard(label+'/motion',lambda:compare_motion(c,label+'/motion',x['motion'],y['motion'],aa/'cases'/cid/'motion',bb/'cases'/cid/'motion',out/label/'motion',policy))
         if av['animations'] or bv['animations'] or cv.get('motion_required'):
             motion_ids={x['id'] for x in spec['cases'] if v in x['views'] and x.get('motion')};c.add(tag+'/motion-scope',bool(motion_ids) and set(cv.get('motion_cases',[]))==motion_ids,'Motion requires absolute-time capture and explicit scope.')
-        if av['unsupported'] or bv['unsupported']:
-            c.blocked(tag+'/special-surfaces',{'source':av['unsupported'],'replica':bv['unsupported'],'note':'Canvas/WebGL, iframes, shadow roots and media need specialized independent verification; current gate conservatively refuses full PASS.'})
+        if special_surfaces:
+            c.blocked(tag+'/special-surfaces', {**special_surfaces,
+                'note': 'Canvas/WebGL, iframes, shadow roots and media need specialized independent verification.'})
     status='PASS' if c.rows and all(r['status']=='passed' for r in c.rows) else 'BLOCKED' if not any(x.get('status')=='captured' for x in a['views'].values()) or not any(x.get('status')=='captured' for x in b['views'].values()) else 'PARTIAL'
     report={'schema':5,'status':status,'source_url':a['url'] if 'url' in a else None,'replica_url':b['url'] if 'url' in b else None,'strategy':a['strategy'],'fixture':a['fixture'],'scope':'offline-fixture only' if a['fixture'] else 'observed live routes/viewports only','checks':c.rows,'counts':dict(Counter(x['status'] for x in c.rows)),'policy':policy,'note':'PASS is limited to the explicit observed scope; not universal equivalence or legal certification.'}
     if reference_preview:
