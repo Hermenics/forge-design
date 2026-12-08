@@ -40,7 +40,7 @@ For an owned reference you serve locally, pass `--side source --reference-previe
 
 ## Supported environment
 
-Linux is the reference platform. Rootless Podman is preferred when its profile is enforceable. A local Docker Engine can be used only when its security profile, cgroup v2, real no-egress browser network, proxy path, preview relay, resource limits, and cleanup all pass `doctor`. In this revision the validated Docker Engine profile is homologated and capture is enabled there; rootless Podman 4.9.3 on the same host is blocked (unconfined LSM, no tmpfs inode quota), and Docker Desktop, macOS, Windows, rootless Docker and remote Docker contexts are not homologated. The current per-runtime result is recorded in [runtime compatibility](engine/RUNTIME-COMPATIBILITY.md).
+Capture requires local rootful Docker Engine on Linux. The security profile, cgroup v2, no-egress browser network, proxy, preview relay, resource limits and cleanup must all pass `doctor`. Podman capture stays blocked pending a verified shared socket-volume quota. Docker Desktop, macOS, Windows, rootless Docker and remote Docker contexts are not homologated. The current per-runtime result is recorded in [runtime compatibility](engine/RUNTIME-COMPATIBILITY.md).
 
 The browser and proxy containers use `--network none`. Source connections reach a separate host broker over a run-specific Unix socket. The broker connects only to validated numeric addresses for reviewed origins. Replica capture uses its own host relay for one HTTP loopback origin. See [security boundary and limitations](engine/SECURITY.md).
 

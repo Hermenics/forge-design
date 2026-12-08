@@ -5,10 +5,10 @@ This update is scoped to `skills/website-replication/`; keep the matching engine
 ## Requirements
 
 - Linux with Python 3.10 or newer.
-- A local Podman rootless runtime or Docker Engine accessible to the current user. No runtime is installed automatically and no command uses `sudo`.
+- A local rootful Docker Engine accessible to the current user, with support for a Docker `local` volume backed by quota-enforced tmpfs. No runtime is installed automatically and no command uses `sudo`.
 - cgroup v2, the runtime's default seccomp filter, and AppArmor or SELinux enabled. The runtime must enforce non-root containers and hard memory/CPU/PID limits.
 - Network access during `sandbox setup` to fetch the pinned Playwright base image and Python dependencies. Capture itself still requires a passing profile and follows the sandbox policy.
-- The browser container runs with the pinned, default-deny `engine/seccomp-chromium.json`. Read the [security review](engine/SECURITY.md) for its broad syscall rules. A runtime that rejects an explicit seccomp profile, or a kernel that forbids unprivileged user namespaces inside containers, will fail `doctor` and keep capture blocked.
+- The browser container runs with the pinned, default-deny `engine/seccomp-chromium.json`. Read the [security review](engine/SECURITY.md) for the allowed syscall arguments and sandbox assumptions. A runtime that rejects an explicit seccomp profile, or a kernel that forbids unprivileged user namespaces inside containers, will fail `doctor` and keep capture blocked.
 
 Docker Desktop, macOS, Windows, remote Docker contexts, and rootless Docker are not homologated by this release. A runtime being installed is not sufficient; `doctor` must pass on that machine.
 
@@ -50,7 +50,7 @@ python engine/forge.py sandbox inspect --run-id RUN_ID
 python engine/forge.py sandbox cleanup --run-id RUN_ID
 ```
 
-Cleanup requires the recorded runtime and exact run ID and removes only matching Forge labels and names. A later `doctor`, `setup`, or capture recovers state left by an abrupt process death. Never use a broad container prune to clean a Forge run.
+Cleanup requires the recorded runtime and exact run ID and removes only containers and the socket volume with matching Forge labels and names. A later `doctor`, `setup`, or capture recovers state left by an abrupt process death. Never use a broad container prune to clean a Forge run.
 
 ```sh
 python -m unittest discover -s tests -p 'test_*.py' -v

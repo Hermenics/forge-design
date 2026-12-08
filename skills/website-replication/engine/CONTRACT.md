@@ -32,6 +32,8 @@ Import output is a static baseline, with `index.html`, CSS files as necessary, a
 
 `verify` creates `report.json` and native-sized paired screenshots/overlay/heatmap in each comparable state. It reuses the v4 spatial comparator; absolute-time samples include actual screenshot capture windows and element tracks. Strict default tolerances: channel 16/255, changed pixels at most 1%, mean absolute RGB difference at most 1.5; document-height and section dimension difference at most 3 CSS pixels. Motion tolerances are separate (max changed 5%, mean 5, timing skew 120 ms and lateness 220 ms, tracked geometry 20 px and opacity 0.08). These are conservative engineering defaults, not a universal perceptual metric. The runtime cannot prove continuous motion or sub-frame equivalence; short/high-speed motion requires denser samples, tighter tolerances and manual/specialist observation. Thresholds may be tightened; relaxed thresholds force PARTIAL. Different image dimensions are never rescaled to match.
 
+The capture manifest includes proxy denials observed through browser completion and the bounded audit snapshot. Incomplete proxy audit transfer blocks evidence publication. The proxy and browser share only the socket volume, which is read-only in the browser; audit stays in the proxy's private tmpfs until export.
+
 ## Observation spec
 
 Use `tests/fixtures/spec.json` as an executable example. Discovery can run without a spec; it cannot obtain a fidelity PASS. Final source and replica use the **same** JSON spec. The capture stores its SHA-256. Each case runs from a fresh document, not from a stale previous menu or form state.

@@ -200,6 +200,9 @@ def main():
             report['checks']['host_gateway_blocked'] = _check_connection(host, int(port))
         except (ValueError, OSError):
             report['checks']['host_gateway_blocked'] = False
+    if args.proxy_socket:
+        checks = report['checks']
+        checks['proxy_socket_read_only'] = _mount_readonly(Path(args.proxy_socket).parent)
     if args.proxy_socket and args.url:
         try:
             report['proxy'] = proxy_request(args.proxy_socket, args.url, args.expected, args.method)

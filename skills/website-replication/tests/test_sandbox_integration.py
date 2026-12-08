@@ -45,7 +45,7 @@ class SandboxNetworkIntegrationTests(unittest.TestCase):
             'proxy.replica_preview_path', 'proxy.direct_network_still_blocked',
             'proxy.source_namespace', 'proxy.source_broker_scope',
             'proxy.authorized_public_https', 'proxy.browser_direct_egress_blocked',
-            'proxy.forbidden_destinations_blocked',
+            'proxy.forbidden_destinations_blocked', *sandbox.PROXY_STORAGE_CHECKS,
             'network.runtime_socket_absent', 'network.home_credentials_absent',
             'network.lsm_confinement_active', 'network.tmpfs_mounts_hardened',
             'network.file_descriptor_limit_enforced',
@@ -128,10 +128,11 @@ run_id, work = sandbox._new_run(runtime, 'kill-test-')
 mounts = [(sandbox.ENGINE, '/opt/forge/engine', True)]
 env = {'HOME': '/tmp/forge-home', 'TMPDIR': '/tmp'}
 ids = []
+proxy_volume = sandbox._create_proxy_volume(runtime, run_id)
 for component in ('browser', 'proxy'):
     container_id, _ = sandbox._create(runtime, run_id, component, profile, 'none', 256, 1, 64,
                                       mounts, env, ['/usr/bin/sleep', '30'],
-                                      evidence_tmpfs=component == 'browser', deadline=8)
+                                      evidence_tmpfs=component == 'browser', deadline=8, proxy_volume=proxy_volume)
     started = sandbox._start(runtime, container_id)
     if started.returncode:
         raise SystemExit(started.stderr or 'container failed to start')
@@ -163,6 +164,8 @@ time.sleep(600)
             self.assertIsNotNone(row, f'run {run_id} was not inspected during orphan recovery')
             self.assertEqual(row['status'], 'CLEANED')
             self.assertEqual(sandbox.inspect(self.runtime, run_id)['containers'], [])
+            self.assertNotIn(sandbox._proxy_volume_name(run_id), sandbox._run(
+                self.runtime, ['volume', 'ls', '--format', '{{.Name}}']).stdout.splitlines())
             self.assertFalse((sandbox._state_dir() / 'runs' / f'{run_id}.json').exists())
         finally:
             if process.poll() is None:
@@ -372,6 +375,8 @@ time.sleep(600)
                 resources = sandbox.inspect(self.runtime, run_id)
                 self.assertEqual(resources['status'], 'OK')
                 self.assertEqual({row['component'] for row in resources['containers']}, {'browser', 'proxy'})
+                volume = sandbox._proxy_volume_name(run_id)
+                self.assertTrue(sandbox._proxy_volume_owned(sandbox._proxy_volume_inspect(self.runtime, volume), run_id))
                 self.assertEqual(len(list(output.parent.glob('.forge-replication-*'))), 1)
                 process.send_signal(signum)
                 process.wait(timeout=25)
@@ -384,6 +389,10 @@ time.sleep(600)
                 inventory = sandbox.inspect(self.runtime, run_id)
                 self.assertEqual(inventory['status'], 'OK')
                 self.assertEqual(inventory['containers'], [])
+                remaining = sandbox._run(self.runtime, ['volume', 'ls', *sandbox._resource_labels(run_id),
+                                                        '--format', '{{.Name}}'])
+                self.assertEqual(remaining.returncode, 0, remaining.stderr)
+                self.assertEqual(remaining.stdout.strip(), '')
                 self.assertFalse((run_dir / f'{run_id}.json').exists())
                 self.assertFalse((run_dir.parent / 'work' / run_id).exists())
                 self.assertFalse((Path('/tmp') / f'forge-v51-{run_id}').exists())

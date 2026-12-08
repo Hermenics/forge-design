@@ -107,16 +107,16 @@ class EvidenceTransferTests(unittest.TestCase):
     def test_audit_failure_leaves_output_unpublished(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            stage, output, audit = root / 'stage', root / 'output', root / 'audit.jsonl'
+            stage, output = root / 'stage', root / 'output'
             stage.mkdir()
             (stage / 'manifest.json').write_text('{"views":{"desktop":{}}}')
-            audit.write_text('{"blocked":"test"}')
             with self.assertRaisesRegex(RuntimeError, 'Could not read complete proxy audit evidence'):
-                sandbox._finalize_evidence(stage, output, audit)
+                sandbox._finalize_evidence(stage, output, '{"blocked":"test"}')
+            with self.assertRaisesRegex(RuntimeError, 'Could not read complete proxy audit evidence'):
+                sandbox._finalize_evidence(stage, output, '{"blocked":"test","extra":"unexpected"}\n')
             self.assertTrue(stage.is_dir())
             self.assertFalse(output.exists())
-            audit.write_text('{"blocked":"test"}\n')
-            sandbox._finalize_evidence(stage, output, audit)
+            sandbox._finalize_evidence(stage, output, '{"blocked":"test"}\n')
             from core import integrity
             self.assertTrue(integrity(output))
             view = json.loads((output / 'manifest.json').read_text())['views']['desktop']
@@ -244,18 +244,18 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn('Remote Docker contexts', report['reason'])
         run.assert_not_called()
 
-    def test_eligible_rootless_podman_precedes_an_existing_docker_profile(self):
+    def test_auto_selection_uses_eligible_docker_profile(self):
         path = {'podman': Path('/missing/podman-profile'), 'docker': Path('/locked/docker-profile')}
         with patch.object(sandbox.shutil, 'which', return_value='/usr/bin/runtime'), \
                 patch.object(sandbox, '_runtime_info', side_effect=lambda name: {
-                    'runtime': name, 'eligible': name == 'podman', 'mode': f'{name}-mode'}), \
+                    'runtime': name, 'eligible': name == 'docker', 'mode': f'{name}-mode'}), \
                 patch.object(sandbox, '_profile_path', side_effect=lambda name: path[name]):
             runtime, info = sandbox._choose_runtime()
 
-        self.assertEqual(runtime, 'podman')
+        self.assertEqual(runtime, 'docker')
         self.assertTrue(info['eligible'])
 
-    def test_podman_must_be_rootless_with_required_kernel_controls(self):
+    def test_podman_remains_blocked_without_verified_shared_storage(self):
         info = {'host': {'security': {'rootless': True, 'seccompEnabled': True, 'apparmorEnabled': True},
                          'cgroupVersion': 'v2'}}
 
@@ -267,8 +267,9 @@ class RuntimeTests(unittest.TestCase):
         with patch.object(sandbox, '_run', side_effect=run), patch.object(sandbox.shutil, 'which', return_value='/usr/bin/podman'):
             report = sandbox._runtime_info('podman')
 
-        self.assertTrue(report['eligible'])
+        self.assertFalse(report['eligible'])
         self.assertEqual(report['mode'], 'podman-rootless')
+        self.assertIn('Verified proxy storage quotas', report['reason'])
 
     def test_container_args_apply_hardening_and_do_not_copy_host_environment(self):
         env = {'HOME': '/tmp/forge-home', 'FORGE_SANDBOX_WORKER': '1'}
@@ -446,7 +447,8 @@ class RuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(sandbox, '_create', return_value=('fixture', {})) as create, \
                 patch.object(sandbox, '_start', return_value=subprocess.CompletedProcess([], 0)), \
-                patch.object(sandbox, '_wait_socket'):
+                patch.object(sandbox, '_create_proxy_volume', return_value=sandbox._proxy_volume_name('fixture')), \
+                patch.object(sandbox, '_run', return_value=subprocess.CompletedProcess([], 0)):
             work = Path(folder)
             broker = work / 'broker'
             broker.mkdir()
@@ -455,6 +457,8 @@ class RuntimeTests(unittest.TestCase):
         call = create.call_args.args
         self.assertEqual(call[2:5], ('proxy', {}, 'none'))
         self.assertIn((broker, '/run/forge-source-broker', True), call[8])
+        self.assertTrue(all(readonly for _, _, readonly in call[8]))
+        self.assertEqual(create.call_args.kwargs['proxy_volume'], sandbox._proxy_volume_name('fixture'))
         self.assertEqual(call[10][-6:], [
             '--broker-socket', '/run/forge-source-broker/egress.sock',
             '--source-origin', allowed[0], '--source-origin', allowed[1],
@@ -577,6 +581,8 @@ class ResourceTests(unittest.TestCase):
                 }]), '')
             if argv[1] == 'rm':
                 return subprocess.CompletedProcess([], 0, self.container_id + '\n', '')
+            if argv[1:3] == ['volume', 'ls']:
+                return subprocess.CompletedProcess([], 0, '', '')
             self.fail(f'unexpected runtime command: {argv}')
 
         return run
@@ -598,6 +604,38 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual([args for args in commands if args[1] == 'rm'],
                          [['/usr/bin/docker', 'rm', self.container_id]])
         self.assertFalse(any('prune' in args for args in commands))
+
+    @patch('sandbox.shutil.which', return_value='/usr/bin/docker')
+    @patch('sandbox.subprocess.run')
+    def test_cleanup_checks_volume_ownership_before_removing(self, run, _which):
+        name = sandbox._proxy_volume_name(self.run_id)
+        volume_labels = sandbox._proxy_volume_labels(self.run_id)
+        data = {'Name': name, 'Driver': 'local', 'Scope': 'local', 'Labels': volume_labels}
+        fallback = self._fake_runtime()
+
+        def runtime(argv, **kwargs):
+            if argv[1:3] == ['volume', 'ls']:
+                return subprocess.CompletedProcess([], 0, f'unrelated-volume\n{name}\n', '')
+            if argv[1:3] == ['volume', 'inspect']:
+                return subprocess.CompletedProcess([], 0, json.dumps(data), '')
+            if argv[1:3] == ['volume', 'rm']:
+                return subprocess.CompletedProcess([], 0, name + '\n', '')
+            return fallback(argv, **kwargs)
+
+        run.side_effect = runtime
+        with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, {'XDG_STATE_HOME': state}):
+            data['Labels'] = {**volume_labels, sandbox.COMPONENT_LABEL: 'foreign'}
+            report = sandbox.cleanup('docker', self.run_id)
+            self.assertEqual(report['status'], 'BLOCKED')
+            self.assertFalse(any(call.args[0][1:3] == ['volume', 'rm'] for call in run.call_args_list))
+
+            run.reset_mock()
+            data['Labels'] = volume_labels
+            report = sandbox.cleanup('docker', self.run_id)
+            self.assertEqual(report['removed'], [self.container_id, name])
+            deletes = [call.args[0][1:] for call in run.call_args_list
+                       if 'rm' in call.args[0]]
+            self.assertEqual(deletes, [['rm', self.container_id], ['volume', 'rm', name]])
 
     @patch('sandbox.shutil.which', return_value='/usr/bin/docker')
     @patch('sandbox.subprocess.run')

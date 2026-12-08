@@ -2,6 +2,8 @@
 
 ## v5.1 observation and import fixes
 
+- Replace writable proxy host binds with a quota-verified socket volume and private audit tmpfs. Validate the audit snapshot before publishing and recover volumes by exact run ID. This profile requires local rootful Docker on Linux.
+
 - Add a loopback reference mode for authorized local multi-route benchmarks, with an explicit evidence scope.
 - Preserve anchor scroll on return, reset through a blank document between cases, and sample visible or hidden checkpoints after CSS transitions settle.
 - Scope Chromium's proxy to the capture context and disable its address-bar AI eligibility probe while retaining Playwright's defaults.

@@ -51,6 +51,13 @@ RENAME_NOREPLACE = 1
 MAX_SPEC_BYTES = 1024 * 1024
 PROBE_DEADLINE = 90
 PROXY_STARTUP_GRACE = 90
+PROXY_SOCKET_MOUNT = '/run/forge-proxy'
+PROXY_SOCKET_PATH = PROXY_SOCKET_MOUNT + '/proxy.sock'
+PROXY_SOCKET_BYTES = 2 * 1024**2
+PROXY_SOCKET_INODES = 32
+PROXY_STORAGE_CHECKS = ('proxy.replica_storage_quota', 'proxy.source_storage_quota',
+                        'proxy.replica_socket_read_only', 'proxy.source_socket_read_only',
+                        'proxy.replica_audit_read', 'proxy.source_audit_read')
 SOURCE_EGRESS_BLOCKED = 'No independently enforced and verified egress boundary for the source proxy.'
 SOURCE_EGRESS_PROFILE = 'networkless-proxy-and-scoped-broker-v1'
 SOURCE_PROBE_ORIGIN = 'https://www.iana.org'
@@ -180,7 +187,7 @@ def _runtime_info(runtime: str) -> dict:
             daemon_id = data.get('ID')
             reasons = []
             if rootless:
-                reasons.append('Rootless Docker is not homologated for bind-mounted socket ownership; use rootless Podman or a validated Docker profile.')
+                reasons.append('Rootless Docker is not homologated for socket ownership and quotas; use a validated local rootful Docker profile.')
             if not seccomp:
                 reasons.append('Docker default seccomp is unavailable or disabled.')
             if not lsm:
@@ -206,7 +213,7 @@ def _runtime_info(runtime: str) -> dict:
         seccomp = security.get('seccompEnabled') is True
         cgroup_v2 = str(host.get('cgroupVersion', '')) == 'v2'
         lsm = bool(security.get('apparmorEnabled') or security.get('selinuxEnabled'))
-        reasons = []
+        reasons = ['Verified proxy storage quotas require a local Docker tmpfs volume.']
         if not rootless:
             reasons.append('Podman must run rootless.')
         if not seccomp:
@@ -302,7 +309,7 @@ def _verification(runtime: str, profile: dict, info: dict) -> dict:
             'endpoint': info.get('endpoint'), 'runtime_identity': info.get('runtime_identity'),
             'kernel': platform.release(), 'image_id': profile.get('image_id'),
             'base_digest': profile.get('base_digest'), 'engine_sha256': _engine_hash(),
-            'source_egress': SOURCE_EGRESS_PROFILE}
+            'source_egress': SOURCE_EGRESS_PROFILE, 'proxy_storage': 'docker-tmpfs-v1'}
 
 
 def _verification_current(profile: dict, info: dict) -> bool:
@@ -362,7 +369,7 @@ def _bounded_command(command: list[str], deadline: int) -> list[str]:
 def _create_args(runtime: str, run_id: str, component: str, image: str, network: str,
                  memory_mib: int, cpus: int, pids: int, mounts: list[tuple[Path, str, bool]],
                  env: dict[str, str], command: list[str], evidence_tmpfs: bool = False,
-                 deadline: int = PROBE_DEADLINE) -> list[str]:
+                 deadline: int = PROBE_DEADLINE, proxy_volume: str | None = None) -> list[str]:
     name = f'forge-v51-{run_id}-{component}'
     args = ['create', '--name', name,
             '--label', f'{MANAGED_LABEL}={MANAGED_VALUE}',
@@ -395,6 +402,11 @@ def _create_args(runtime: str, run_id: str, component: str, image: str, network:
         args.extend(['--security-opt', f'seccomp={seccomp}'])
     for source, target, readonly in mounts:
         args.extend(_mount(source, target, readonly))
+    if proxy_volume is not None:
+        if runtime != 'docker' or proxy_volume != _proxy_volume_name(run_id):
+            raise ValueError('Proxy storage requires the labelled per-run Docker volume')
+        volume = f'type=volume,source={proxy_volume},target={PROXY_SOCKET_MOUNT},volume-nocopy'
+        args.extend(['--mount', volume + (',readonly' if component == 'browser' else '')])
     for key, value in env.items():
         args.extend(['--env', f'{key}={value}'])
     executable, *argv = _bounded_command(command, deadline)
@@ -404,7 +416,8 @@ def _create_args(runtime: str, run_id: str, component: str, image: str, network:
 
 def _verify_container(runtime: str, resource_id: str, component: str, network: str,
                       image_id: str, memory_mib: int, cpus: int, pids: int,
-                      mounts: list[tuple[Path, str, bool]], env: dict[str, str]) -> dict:
+                      mounts: list[tuple[Path, str, bool]], env: dict[str, str],
+                      proxy_volume: str | None = None) -> dict:
     data = _container_inspect(runtime, resource_id)
     config = data.get('Config') or {}
     host = data.get('HostConfig') or {}
@@ -413,8 +426,12 @@ def _verify_container(runtime: str, resource_id: str, component: str, network: s
     labels = config.get('Labels') or {}
     expected_mounts = {(str(source.resolve()), target, readonly) for source, target, readonly in mounts}
     actual_mounts = set()
+    volume_mounts = []
     for row in data.get('Mounts') or []:
         if row.get('Type') == 'tmpfs':
+            continue
+        if row.get('Type') != 'bind':
+            volume_mounts.append(row)
             continue
         actual_mounts.add((row.get('Source'), row.get('Destination'), not row.get('RW', True)))
     env_rows = config.get('Env') or []
@@ -467,8 +484,31 @@ def _verify_container(runtime: str, resource_id: str, component: str, network: s
         'fixed_environment': all(env_map.get(key) == value for key, value in env.items())
                              and not any(re.match(r'^(AWS_|GITHUB_|GH_|SSH_|DOCKER_|KUBECONFIG)', key) for key in env_map),
     }
+    if proxy_volume is not None:
+        readonly = component == 'browser'
+        volume_config = [row for row in (host.get('Mounts') or []) if row.get('Type') == 'volume']
+        checks['expected_proxy_volume'] = (
+            len(volume_mounts) == len(volume_config) == 1
+            and volume_mounts[0].get('Type') == 'volume'
+            and volume_mounts[0].get('Name') == proxy_volume
+            and volume_mounts[0].get('Driver') == 'local'
+            and volume_mounts[0].get('Destination') == PROXY_SOCKET_MOUNT
+            and volume_mounts[0].get('RW') is (not readonly)
+            and volume_config[0].get('Source') == proxy_volume
+            and volume_config[0].get('Target') == PROXY_SOCKET_MOUNT
+            and bool(volume_config[0].get('ReadOnly')) is readonly
+            and (volume_config[0].get('VolumeOptions') or {}).get('NoCopy') is True
+        )
+    else:
+        checks['no_volume_mounts'] = not volume_mounts
+    tmpfs = host.get('Tmpfs') or {}
+    if component == 'proxy':
+        checks['proxy_writable_storage'] = (
+            runtime == 'docker' and proxy_volume is not None
+            and all(readonly for _, _, readonly in actual_mounts)
+            and tmpfs == {'/tmp': f'rw,nosuid,nodev,noexec,size=256m,nr_inodes=8192,uid={UID},gid={GID},mode=700'}
+        )
     if component == 'browser':
-        tmpfs = host.get('Tmpfs') or {}
         if runtime == 'podman':
             checks['bounded_tmpfs'] = all(
                 path in tmpfs and all(flag in tmpfs[path] for flag in flags)
@@ -506,16 +546,16 @@ def _container_id(output: str) -> str:
 def _create(runtime: str, run_id: str, component: str, profile: dict, network: str,
             memory_mib: int, cpus: int, pids: int, mounts: list[tuple[Path, str, bool]],
             env: dict[str, str], command: list[str], evidence_tmpfs: bool = False,
-            deadline: int = PROBE_DEADLINE) -> tuple[str, dict]:
+            deadline: int = PROBE_DEADLINE, proxy_volume: str | None = None) -> tuple[str, dict]:
     args = _create_args(runtime, run_id, component, profile['image_id'], network, memory_mib,
-                        cpus, pids, mounts, env, command, evidence_tmpfs, deadline)
+                        cpus, pids, mounts, env, command, evidence_tmpfs, deadline, proxy_volume)
     result = _run(runtime, args, timeout=60)
     if result.returncode:
         raise RuntimeError(result.stderr.strip()[:500] or f'{runtime} create failed')
     resource_id = _container_id(result.stdout)
     try:
         verified = _verify_container(runtime, resource_id, component, network, profile['image_id'],
-                                     memory_mib, cpus, pids, mounts, env)
+                                     memory_mib, cpus, pids, mounts, env, proxy_volume)
         actual = verified['config'].get('Config') or {}
         entrypoint = actual.get('Entrypoint')
         executable, *argv = _bounded_command(command, deadline)
@@ -559,6 +599,70 @@ def _resource_labels(run_id: str | None = None) -> list[str]:
     if run_id:
         filters.append(f'label={RUN_LABEL}={run_id}')
     return [item for value in filters for item in ('--filter', value)]
+
+
+def _proxy_volume_name(run_id: str) -> str:
+    return f'forge-v51-{run_id}-proxy-storage'
+
+
+def _proxy_volume_labels(run_id: str) -> dict:
+    return {MANAGED_LABEL: MANAGED_VALUE, PROFILE_LABEL: PROFILE_VALUE,
+            RUN_LABEL: run_id, COMPONENT_LABEL: 'proxy-storage'}
+
+
+def _proxy_volume_inspect(runtime: str, name: str) -> dict:
+    result = _run(runtime, ['volume', 'inspect', '--format', '{{json .}}', name])
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip()[:300] or 'Proxy volume inspection failed')
+    data = json.loads(result.stdout)
+    if not isinstance(data, dict):
+        raise ValueError('Invalid proxy volume inspection')
+    return data
+
+
+def _proxy_volume_owned(data: dict, run_id: str) -> bool:
+    labels = data.get('Labels') or {}
+    return (data.get('Name') == _proxy_volume_name(run_id)
+            and data.get('Driver') == data.get('Scope') == 'local'
+            and all(labels.get(key) == value for key, value in _proxy_volume_labels(run_id).items()))
+
+
+def _create_proxy_volume(runtime: str, run_id: str) -> str:
+    if runtime != 'docker':
+        raise RuntimeError('Verified proxy storage quotas require a local Docker tmpfs volume')
+    name = _proxy_volume_name(run_id)
+    flags = (f'rw,nosuid,nodev,noexec,size={PROXY_SOCKET_BYTES},nr_inodes={PROXY_SOCKET_INODES},'
+             f'uid={UID},gid={GID},mode=700')
+    options = {'type': 'tmpfs', 'device': 'tmpfs', 'o': flags}
+    args = ['volume', 'create', '--driver', 'local']
+    for key, value in _proxy_volume_labels(run_id).items():
+        args.extend(['--label', f'{key}={value}'])
+    for key, value in options.items():
+        args.extend(['--opt', f'{key}={value}'])
+    result = _run(runtime, [*args, name])
+    if result.returncode or result.stdout.strip() != name:
+        raise RuntimeError(result.stderr.strip()[:300] or 'Proxy volume creation failed')
+    data = _proxy_volume_inspect(runtime, name)
+    if not _proxy_volume_owned(data, run_id) or data.get('Options') != options:
+        raise RuntimeError('Proxy volume ownership or storage settings differ from the run profile')
+    return name
+
+
+def _remove_proxy_volume(runtime: str, run_id: str) -> str | None:
+    if runtime != 'docker':
+        return None
+    name = _proxy_volume_name(run_id)
+    listed = _run(runtime, ['volume', 'ls', *_resource_labels(run_id), '--format', '{{.Name}}'])
+    if listed.returncode:
+        raise RuntimeError(listed.stderr.strip()[:300] or 'Proxy volume inventory failed')
+    if name not in listed.stdout.splitlines():
+        return None
+    if not _proxy_volume_owned(_proxy_volume_inspect(runtime, name), run_id):
+        raise RuntimeError('Refusing to remove a proxy volume with unexpected owner labels')
+    removed = _run(runtime, ['volume', 'rm', name])
+    if removed.returncode:
+        raise RuntimeError(removed.stderr.strip()[:300] or 'Proxy volume removal failed')
+    return name
 
 
 def _is_run_resource(data: dict, run_id: str) -> bool:
@@ -732,6 +836,9 @@ def cleanup(runtime: str | None = None, run_id: str | None = None) -> dict:
                 failures.append({'id': resource['id'], 'error': str(exc)[:200]})
         if not failures:
             try:
+                removed_volume = _remove_proxy_volume(runtime, run_id)
+                if removed_volume:
+                    removed.append(removed_volume)
                 _remove_run_files(run_id)
             except (OSError, RuntimeError, ValueError) as exc:
                 failures.append({'error': str(exc)[:200]})
@@ -845,23 +952,16 @@ def _start_proxy(runtime: str, run_id: str, work: Path, profile: dict, policy: s
                  local_origin: str | None = None, preview_socket_dir: Path | None = None, *,
                  allowed_origins: tuple[str, ...] = (),
                  broker_dir: Path | None = None,
-                 deadline: int = PROBE_DEADLINE) -> tuple[str, Path, Path]:
-    sock_dir, audit_dir = work / 'proxy-socket', work / 'proxy-audit'
-    sock_dir.mkdir(mode=0o700)
-    audit_dir.mkdir(mode=0o700)
+                 deadline: int = PROBE_DEADLINE) -> tuple[str, str]:
     proxy_code = work / 'proxy-code'
     proxy_code.mkdir(mode=0o700)
     for name in ('egress.py', 'proxy_worker.py'):
         destination = proxy_code / name
         shutil.copyfile(ENGINE / name, destination)
         destination.chmod(0o400)
-    proxy_socket = sock_dir / 'proxy.sock'
-    audit_path = audit_dir / 'audit.jsonl'
-    audit_path.touch(mode=0o600, exist_ok=False)
-    mounts = [(proxy_code, '/opt/forge/engine', True), (sock_dir, '/run/forge-proxy', False),
-              (audit_dir, '/run/forge-audit', False)]
-    command = ['python3', '/opt/forge/engine/proxy_worker.py', '--socket', '/run/forge-proxy/proxy.sock',
-               '--audit', '/run/forge-audit/audit.jsonl', '--policy', policy]
+    mounts = [(proxy_code, '/opt/forge/engine', True)]
+    command = ['python3', '/opt/forge/engine/proxy_worker.py', '--socket', PROXY_SOCKET_PATH,
+               '--policy', policy]
     if policy == 'replica':
         if not local_origin or not preview_socket_dir:
             raise ValueError('Replica capture needs a fixed-origin preview relay')
@@ -876,13 +976,19 @@ def _start_proxy(runtime: str, run_id: str, work: Path, profile: dict, policy: s
             command.extend(['--source-origin', origin])
     memory, cpus, pids = (512, 1, 128) if policy == 'replica' else (768, 1, 128)
     env = {'HOME': '/tmp/forge-home', 'TMPDIR': '/tmp', 'NO_PROXY': '', 'no_proxy': ''}
+    proxy_volume = _create_proxy_volume(runtime, run_id)
     resource_id, _ = _create(runtime, run_id, 'proxy', profile, 'none', memory, cpus, pids,
-                             mounts, env, command, deadline=deadline)
+                             mounts, env, command, deadline=deadline, proxy_volume=proxy_volume)
     result = _start(runtime, resource_id)
     if result.returncode:
         raise RuntimeError(result.stderr.strip()[:300] or 'Egress proxy failed to start')
-    _wait_socket(proxy_socket)
-    return resource_id, proxy_socket, audit_path
+    probe = _run(runtime, ['exec', resource_id, 'python3', '-c',
+                           'from proxy_worker import verify_storage; verify_storage()',
+                           PROXY_SOCKET_PATH, str(PROXY_SOCKET_BYTES), str(PROXY_SOCKET_INODES),
+                           str(memory), str(cpus), str(pids)], timeout=12)
+    if probe.returncode:
+        raise RuntimeError('Proxy storage quota or socket readiness could not be verified')
+    return resource_id, proxy_volume
 
 
 def _parse_preview_origin(url: str) -> tuple[str, tuple[str, str, int]]:
@@ -1078,13 +1184,12 @@ def _close_service(service, thread: threading.Thread | None) -> None:
         service.server_close()
 
 
-def _finalize_evidence(stage: Path, output: Path, audit_path: Path | None = None) -> tuple[int, int]:
+def _finalize_evidence(stage: Path, output: Path, audit: str = '') -> tuple[int, int]:
     count, total = _validate_evidence(stage)
-    if audit_path is not None:
-        rows = _read_audit(audit_path)
-        if rows:
-            _merge_audit(stage, rows)
-            count, total = _validate_evidence(stage)
+    rows = _audit_rows(audit)
+    if rows:
+        _merge_audit(stage, rows)
+        count, total = _validate_evidence(stage)
     _publish_evidence(stage, output)
     return count, total
 
@@ -1102,23 +1207,27 @@ def _publish_evidence(stage: Path, output: Path) -> None:
         raise OSError(error, os.strerror(error), str(output))
 
 
-def _read_audit(path: Path) -> list[dict]:
+def _audit_rows(data: str) -> list[dict]:
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, 'rb') as audit:
-            info = os.fstat(audit.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != UID:
-                raise ValueError('Unsafe proxy audit file')
-            data = audit.read(1024**2 + 1)
-        lines = data.splitlines()
-        if len(data) > 1024**2 or len(lines) > 3000 or (data and not data.endswith(b'\n')):
+        lines = data.split('\n')[:-1]
+        if len(data.encode()) > 1024**2 or len(lines) > 3000 or (data and not data.endswith('\n')):
             raise ValueError('Incomplete or oversized proxy audit file')
         rows = [json.loads(line) for line in lines]
-        if any(not isinstance(row, dict) or not isinstance(row.get('blocked'), str) for row in rows):
+        if any(not isinstance(row, dict) or set(row) != {'blocked'}
+               or not isinstance(row['blocked'], str) or len(row['blocked']) > 300
+               for row in rows):
             raise ValueError('Invalid proxy audit entry')
         return rows
-    except (OSError, ValueError) as exc:
+    except ValueError as exc:
         raise RuntimeError('Could not read complete proxy audit evidence') from exc
+
+
+def _proxy_audit(runtime: str, proxy_id: str) -> str:
+    result = _run(runtime, ['exec', proxy_id, 'python3', '-c',
+                            'from proxy_worker import export_audit; export_audit()'], timeout=10)
+    if result.returncode:
+        raise RuntimeError('Could not read complete proxy audit evidence')
+    return result.stdout
 
 
 def _merge_audit(root: Path, rows: list[dict]) -> None:
@@ -1223,14 +1332,14 @@ def _capture_run(args) -> dict:
             relay = PreviewRelay(str(preview_dir / 'relay.sock'), local_origin)
             relay_thread = threading.Thread(target=relay.serve_forever, kwargs={'poll_interval': 0.2}, daemon=True)
             relay_thread.start()
-        proxy_id = proxy_socket = audit_path = None
+        proxy_id = proxy_volume = None
         if local_tuple:
-            proxy_id, proxy_socket, audit_path = _start_proxy(runtime, run_id, work, profile, 'replica',
+            proxy_id, proxy_volume = _start_proxy(runtime, run_id, work, profile, 'replica',
                                                               local_origin, preview_dir,
                                                               deadline=args.deadline + PROXY_STARTUP_GRACE)
         elif allowed_origins:
             broker, broker_dir = _start_source_broker(run_id, allowed_origins, args.deadline + PROXY_STARTUP_GRACE)
-            proxy_id, proxy_socket, audit_path = _start_proxy(runtime, run_id, work, profile, 'source',
+            proxy_id, proxy_volume = _start_proxy(runtime, run_id, work, profile, 'source',
                                                               allowed_origins=allowed_origins, broker_dir=broker_dir,
                                                               deadline=args.deadline + PROXY_STARTUP_GRACE)
         mounts = [(ENGINE, '/opt/forge/engine', True)]
@@ -1242,10 +1351,8 @@ def _capture_run(args) -> dict:
             mounts.append((fixture, '/run/forge-input/fixture.html', True))
         if spec:
             mounts.append((spec, '/run/forge-input/spec.json', True))
-        if proxy_socket:
-            proxy_socket_dir = proxy_socket.parent
-            mounts.append((proxy_socket_dir, '/run/forge-proxy', True))
-            env['FORGE_PROXY_SOCKET'] = '/run/forge-proxy/proxy.sock'
+        if proxy_volume:
+            env['FORGE_PROXY_SOCKET'] = PROXY_SOCKET_PATH
         capture_args = _capture_command(args, fixture, spec)
         sink_dir = Path('/tmp') / f'forge-v51-{run_id}' / 'evidence-sink'
         sink_dir.mkdir(mode=0o700)
@@ -1261,7 +1368,7 @@ def _capture_run(args) -> dict:
                    '--sink', '/run/forge-evidence-sink/evidence.sock']
         browser_id, verified = _create(runtime, run_id, 'browser', profile, 'none', args.memory_mib,
                                        CPU_LIMIT, PID_LIMIT, mounts, env, command, evidence_tmpfs=True,
-                                       deadline=args.deadline)
+                                       deadline=args.deadline, proxy_volume=proxy_volume)
         start = time.monotonic()
         with _signal_cleanup():
             attached = subprocess.Popen([shutil.which(runtime), 'start', '--attach', browser_id],
@@ -1276,9 +1383,11 @@ def _capture_run(args) -> dict:
             raise RuntimeError(_worker_error(runtime, browser_id, attached.returncode))
         if not sink.received.wait(timeout=2) or sink.error:
             raise RuntimeError(sink.error or 'Browser did not transfer validated evidence')
+        # The audit is only available while the proxy's private tmpfs is mounted.
+        audit = _proxy_audit(runtime, proxy_id) if proxy_id else ''
         if proxy_id and _run(runtime, ['stop', '--time', '3', proxy_id], timeout=12).returncode:
-            raise RuntimeError('Could not stop the proxy before collecting its audit evidence')
-        count, bytes_written = _finalize_evidence(stage, output, audit_path)
+            raise RuntimeError('Could not stop the proxy before publishing evidence')
+        count, bytes_written = _finalize_evidence(stage, output, audit)
         return {'status': 'captured', 'runtime': runtime, 'run_id': run_id,
                 'elapsed_seconds': round(time.monotonic() - start, 2),
                 'evidence_files': count, 'evidence_bytes': bytes_written, 'out': str(output)}
@@ -1387,20 +1496,22 @@ def _probe_proxy_paths(runtime: str, profile: dict) -> dict:
         relay = PreviewRelay(str(preview_dir / 'relay.sock'), origin)
         relay_thread = threading.Thread(target=relay.serve_forever, kwargs={'poll_interval': 0.2}, daemon=True)
         relay_thread.start()
-        _, proxy_sock, _ = _start_proxy(runtime, run_id, work, profile, 'replica', origin, preview_dir)
-        mounts = [(ENGINE, '/opt/forge/engine', True),
-                  (proxy_sock.parent, '/run/forge-proxy', True)]
-        env = {'FORGE_PROXY_SOCKET': '/run/forge-proxy/proxy.sock'}
+        proxy_id, proxy_volume = _start_proxy(runtime, run_id, work, profile, 'replica', origin, preview_dir)
+        mounts = [(ENGINE, '/opt/forge/engine', True)]
+        env = {'HOME': '/tmp/forge-home', 'TMPDIR': '/tmp', 'NO_PROXY': '', 'no_proxy': '',
+               'FORGE_PROXY_SOCKET': PROXY_SOCKET_PATH}
         probe_id, _ = _create(runtime, run_id, 'browser', profile, 'none', 2500, CPU_LIMIT, PID_LIMIT,
-                              mounts, {'HOME': '/tmp/forge-home', 'TMPDIR': '/tmp', 'NO_PROXY': '', 'no_proxy': '', **env},
+                              mounts, env,
                               ['python3', '/opt/forge/engine/sandbox_probe.py', '--proxy-socket', env['FORGE_PROXY_SOCKET'],
                                '--url', origin + '/ready', '--expected', 'forge-controlled-preview', '--method', 'GET',
-                               '--deny-url', 'http://127.0.0.1:1/'], evidence_tmpfs=True)
+                               '--deny-url', 'http://127.0.0.1:1/'], evidence_tmpfs=True, proxy_volume=proxy_volume)
         result = _run(runtime, ['start', '--attach', probe_id], timeout=40)
         report = _probe_output(result)
         report['container_profile'] = all(_verify_container(runtime, probe_id, 'browser', 'none', profile['image_id'],
-                                                              2500, CPU_LIMIT, PID_LIMIT, mounts,
-                                                              {'HOME': '/tmp/forge-home', 'TMPDIR': '/tmp', 'NO_PROXY': '', 'no_proxy': '', **env})['checks'].values())
+                                                              2500, CPU_LIMIT, PID_LIMIT, mounts, env,
+                                                              proxy_volume)['checks'].values())
+        report['storage_quota'] = True
+        report['audit_read'] = bool(_audit_rows(_proxy_audit(runtime, proxy_id)))
         return report
     finally:
         try:
@@ -1521,17 +1632,21 @@ def _run_doctor(runtime: str, info: dict, profile: dict) -> dict:
         )
         checks['proxy.replica_container_config'] = path_report.get('container_profile', False)
         checks['proxy.replica_cleanup'] = path_report.get('cleanup') is True
+        checks['proxy.replica_storage_quota'] = path_report.get('storage_quota') is True
+        checks['proxy.replica_socket_read_only'] = _probe_passed(path_report, 'proxy_socket_read_only')
+        checks['proxy.replica_audit_read'] = path_report.get('audit_read') is True
         # External connectivity is exercised only through the controlled proxy and uses a credential-free HEAD.
         try:
             allowed_origins = (SOURCE_PROBE_ORIGIN,)
             broker, broker_dir = _start_source_broker(run_id, allowed_origins, PROBE_DEADLINE)
-            proxy_id, proxy_sock, proxy_audit = _start_proxy(runtime, run_id, work, profile, 'source',
+            proxy_id, proxy_volume = _start_proxy(runtime, run_id, work, profile, 'source',
                                                             allowed_origins=allowed_origins, broker_dir=broker_dir)
+            checks['proxy.source_storage_quota'] = True
             checks['proxy.source_namespace'] = _probe_source_namespace(runtime, proxy_id)
             checks['proxy.source_broker_scope'] = _probe_source_broker_scope(broker_dir)
-            pub_mounts = [(ENGINE, '/opt/forge/engine', True), (proxy_sock.parent, '/run/forge-proxy', True)]
+            pub_mounts = [(ENGINE, '/opt/forge/engine', True)]
             pub_env = {'HOME': '/tmp/forge-home', 'TMPDIR': '/tmp', 'NO_PROXY': '', 'no_proxy': '',
-                       'FORGE_PROXY_SOCKET': '/run/forge-proxy/proxy.sock'}
+                       'FORGE_PROXY_SOCKET': PROXY_SOCKET_PATH}
             pub_id, _ = _create(runtime, run_id, 'browser', profile, 'none', 2500, CPU_LIMIT, PID_LIMIT,
                                 pub_mounts, pub_env,
                                 ['python3', '/opt/forge/engine/sandbox_probe.py', '--proxy-socket', pub_env['FORGE_PROXY_SOCKET'],
@@ -1540,18 +1655,21 @@ def _run_doctor(runtime: str, info: dict, profile: dict) -> dict:
                                  '--deny-url', 'http://192.168.1.1:80/',
                                  '--deny-url', 'http://169.254.169.254:80/',
                                  '--deny-url', 'http://[fd00:ec2::254]:80/',
-                                 '--deny-url', 'http://localhost:80/'], evidence_tmpfs=True)
+                                 '--deny-url', 'http://localhost:80/'], evidence_tmpfs=True, proxy_volume=proxy_volume)
             public_result = _run(runtime, ['start', '--attach', pub_id], timeout=30)
             public_report = _probe_output(public_result)
+            checks['proxy.source_socket_read_only'] = public_report['checks'].get('proxy_socket_read_only') is True
             checks['proxy.authorized_public_https'] = _probe_passed(public_report, 'proxy_path_works')
             checks['proxy.browser_direct_egress_blocked'] = _probe_passed(public_report, *ISOLATION_CHECKS)
             checks['proxy.forbidden_destinations_blocked'] = _probe_passed(public_report, 'denied_targets_blocked')
+            source_audit = _audit_rows(_proxy_audit(runtime, proxy_id))
+            checks['proxy.source_audit_read'] = bool(source_audit)
             if not checks['proxy.authorized_public_https']:
                 status = (public_report.get('proxy') or {}).get('status')
                 detail = public_report.get('proxy_error') or f'HTTP status {status}'
                 diagnostics.append(f'Source HTTPS probe: {str(detail)[:200]}')
                 authority = SOURCE_PROBE_ORIGIN.removeprefix('https://') + ':443'
-                for entry in _read_audit(proxy_audit):
+                for entry in source_audit:
                     denial = entry.get('blocked', '')
                     if denial.startswith(f'CONNECT {authority}: '):
                         diagnostics.append(f'Source proxy audit: {denial}')
@@ -1591,7 +1709,7 @@ def doctor(runtime: str | None = None) -> dict:
                     'reason': 'Sandbox image or build inputs differ from the recorded lock.'}
         observation = _verification(selected, profile, info)
         results = _run_doctor(selected, info, profile)
-        for check in SOURCE_EGRESS_CHECKS:
+        for check in (*SOURCE_EGRESS_CHECKS, *PROXY_STORAGE_CHECKS):
             results['checks'].setdefault(check, False)
         latest = _runtime_info(selected)
         results['checks']['engine.inputs_stable'] = observation == _verification(selected, profile, info)
