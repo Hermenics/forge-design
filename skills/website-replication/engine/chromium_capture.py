@@ -13,8 +13,8 @@ def capture_flags(args):
             disabled.extend(arg.removeprefix(prefix).split(','))
         else:
             flags.append(arg)
-    # Chrome for Testing starts this address-bar service even without a user browsing session.
-    disabled.append('AimEnabled')
+    # These browser-owned services can make requests unrelated to the page.
+    disabled.extend(('AimEnabled', 'AutofillServerCommunication'))
     return [*flags, prefix + ','.join(dict.fromkeys(disabled))]
 
 

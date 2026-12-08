@@ -2,6 +2,7 @@
 
 ## v5.1 observation and import fixes
 
+- Require specialized evidence for unsupported surfaces first observed after scroll or interaction. Disable outbound Chromium Autofill predictions while preserving page-origin denials.
 - Replace writable proxy host binds with a quota-verified socket volume and private audit tmpfs. Validate the audit snapshot before publishing and recover volumes by exact run ID. This profile requires local rootful Docker on Linux.
 
 - Add a loopback reference mode for authorized local multi-route benchmarks, with an explicit evidence scope.

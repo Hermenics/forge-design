@@ -269,7 +269,10 @@ time.sleep(600)
         class ReferenceHandler(BaseHTTPRequestHandler):
             def do_GET(self):
                 if self.path == '/note':
-                    body = b'<!doctype html><title>Note</title><main><h1>One note</h1></main>'
+                    body = (b'<!doctype html><title>Note</title><main><h1>One note</h1><form>'
+                            b'<label>First name <input name="name" autocomplete="given-name"></label>'
+                            b'<label>Day <select name="day"><option>Saturday</option></select></label>'
+                            b'<button>Make a note</button></form></main>')
                 else:
                     body = (b'<!doctype html><title>Notes</title><main style="min-height:1800px">'
                             b'<a id="note" href="/note">One note</a></main><footer id="bottom">Archive</footer>')
