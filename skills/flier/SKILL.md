@@ -26,10 +26,20 @@ desktop, or direct-document renderer uses its own pagination/export facility;
 do not force it into an HTML wrapper. Preserve the headline, five Ws, call to
 action, grayscale contrast and one-page requirement in the actual output.
 
+For local Chrome proofs of an explicitly paginated flier, set the live
+`doc-page` element's `size` to the target paper on a disposable print copy.
+Wait for layout and fonts, honor the component's CSS page size during print,
+and inspect the PDF's physical box and content insets. Repeat for each
+requested paper size. Keep the source file unchanged.
+
 ## Original browser / host recipe
 
 Design a print-ready, single-page flier as one self-contained HTML
-file: exactly one fixed-size page.
+file: exactly one fixed-size page. Use the [standalone export
+guide](../save-as-standalone-html/SKILL.md) to bundle the local starter.
+Open the final file alone, confirm `customElements.get("doc-page")` and
+check print output with network access disabled. A linked local script
+works in a project folder but will be missing from a single-file delivery.
 
 Sheet setup:
 - START by calling copy_starter_component with kind: "doc_page.js",

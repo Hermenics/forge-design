@@ -2,6 +2,9 @@
 // Copied omelette starter. Re-running copy_starter_component with this kind overwrites this file with the latest version (page content is unaffected).
 /* BEGIN USAGE */
 /**
+ * In these examples, remove the backslash from closing script tags when
+ * writing HTML. It protects this comment when the starter itself is inlined.
+ *
  * <doc-page> — paged-document shell for printable HTML.
  *
  * FIRST, decide how the document paginates — up front, before building:
@@ -54,7 +57,7 @@
  *     <section class="page" id="p1">…one page's design…</section>
  *     <section class="page" id="p2">…</section>
  *   </doc-page>
- *   <script src="doc-page.js"></script>
+ *   <script src="doc-page.js"><\/script>
  * How the page box works, concretely: each .page prints as ONE full-bleed
  * sheet at a FIXED physical size — letter by default (set size="a4" for
  * a clearly metric user), the user's chosen paper when they export —
@@ -76,7 +79,7 @@
  *     <h1>Title</h1>
  *     <p>…body…</p>
  *   </doc-page>
- *   <script src="doc-page.js"></script>
+ *   <script src="doc-page.js"><\/script>
  * There is no manual page-splitting — the browser's print engine
  * paginates at export. Standard break-hygiene rules (`break-inside:
  * avoid` on figures, code blocks, images and table rows; `orphans/

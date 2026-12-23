@@ -28,11 +28,10 @@ the user or real project configuration, not invented addresses.
 
 ## Original browser / host recipe
 
-Design an HTML email as ONE self-contained .html file that survives
-real email clients. Email rendering is not browser rendering — Gmail,
-Outlook, and Apple Mail each strip or mangle different things, and the
-rules below are what reliably survives all three. When a rule here
-conflicts with normal web-design instincts, the rule wins.
+Deliver one HTML file with email-compatible markup. Client rendering and
+style filtering differ across Gmail, Outlook and Apple Mail. The following
+patterns reduce common layout problems. Only claim client compatibility for
+the actual clients and configurations tested.
 
 Layout and styling:
 - Structure with nested `<table role="presentation" cellpadding="0"
@@ -52,9 +51,12 @@ Layout and styling:
   recipients. If imagery is essential, leave a clearly-marked
   placeholder cell with alt text and tell the user to swap in a hosted
   https URL before sending.
-- Buttons are "bulletproof": a padded `<td>` with bgcolor and inline
-  border-radius, the `<a>` filling it with display:block and inline
-  color — never an image, never a styled `<button>`.
+- For a call to action, use a real link inside a presentation-table cell.
+  Put inline padding, text color and block display on the link so the visible
+  button is clickable to its edges. Set the cell's background color and
+  provide a client-specific padding fallback such as `mso-padding-alt` where
+  needed. Check the link's actual hit area with head styles removed. Document
+  any untested email clients.
 
 Client quirks that matter:
 - Outlook (Word engine): give every table/cell explicit widths; set
@@ -69,8 +71,11 @@ Deliverability and accessibility:
 - First element in `<body>`: a hidden preheader span (~85 chars) that
   previews next to the subject line.
 - alt text on any image, lang on `<html>`, real `<a href>` links (no
-  dead # anchors), and a footer with a plausible unsubscribe line and
-  postal address for anything marketing-shaped.
+  dead # anchors), and a marketing footer with the supplied unsubscribe URL and postal address.
+  When either is missing, identify the draft as incomplete and request the
+  missing details before calling it ready to send.
 
-Show the design at 600px; mention in your reply that the file is
-send-ready HTML the user can drop into their email tool.
+Inspect the template at its intended width and a narrow width with optional
+head styles removed. Verify the body, preheader, destination links and footer.
+Distinguish browser checks from actual email-client testing. Report missing
+configuration, placeholders or unverified clients before delivery.

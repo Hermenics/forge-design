@@ -48,6 +48,21 @@ occupy zero, one or several cells. Sanitize untrusted content before it reaches
 terminal control sequences. Do not invent a generic parser for a renderer that
 already has one. Never split a grapheme or escape sequence while truncating.
 
+Segmentation alone does not measure cells. For example, JavaScript's
+`Intl.Segmenter` finds grapheme boundaries. Pair it with the active renderer's
+cell-width function, then check actual fit with combining marks, wide glyphs
+and the fallback font. In a small animated view, reserve a row for essential
+keys before laying out the art. A compact still that fits a requested grid
+should also have a working live variant in that same grid. Fit the legend
+inside the height budget by reducing decorative rows or overlaying a short
+hint in unused space. Preserve the subject and its motion.
+
+Drive a real resize to the smallest requested columns and rows together.
+Sample two or more distinct animation phases there. Check the subject, moving
+part and essential keys after each resize. Go below the supported minimum,
+show a useful size hint if it fits, then expand again. Clear stale cells
+when the geometry changes. Check that animation and input resume.
+
 Keep log writes and redraws under one rendering owner. Restore any modes changed
 by the feature (cursor, mouse reporting, raw mode, alternate screen) on normal
 exit, errors and catchable interrupts. Do not promise cleanup after SIGKILL.

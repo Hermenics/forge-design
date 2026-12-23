@@ -31,6 +31,23 @@ and `gen_pptx` arguments below apply only to that tool and rendering path.
 Verify slide count/order, notes, clipping, font substitutions and editability;
 do not substitute screenshots for requested editable objects.
 
+### Local object mapping
+
+For example, a source slide might have a title, a series with categories
+“North” and “South” and values 12 and 18, a two-column roster and a speaker
+note. Map them to the target library as follows.
+
+| Source | Native destination | Reopen and verify |
+| --- | --- | --- |
+| Heading | Text box with the source runs | Complete text, intended breaks, no clipping |
+| Category labels and numeric series | Chart with a linked embedded workbook | Category cells A2:A3 read North and South, values B2:B3 are numbers 12 and 18, and the chart references and cache match those cells |
+| Roster | Table with matching cells | Exact heading, row order and cell text |
+| Speaker note | Notes text for the same slide | Exact source wording after save |
+
+Use the actual source data and geometry. An empty workbook relationship
+or a picture of a chart cannot demonstrate editability. Render every saved
+slide and inspect text wrapping and labels separately from this object check.
+
 ## Original browser / host recipe
 
 Export an HTML slide deck to a `.pptx` with native PowerPoint objects (editable text, shapes, images). One `gen_pptx` tool call does everything: capture, font handling, generation, download.
@@ -76,11 +93,20 @@ If — and only if — the user asked for Google Slides, also pass `"offer_googl
 - `resetTransformSelector: "deck-stage"` — the exporter sets the `noscale` attribute on it, which the component observes and responds to by dropping its shadow-DOM `transform: scale()`. You cannot reach the scaled canvas any other way.
 - `slides[N].showJs`: `"document.querySelector('deck-stage').goTo(N)"` — 0-indexed, so slide 1 is `goTo(0)`.
 - `slides[N].selector`: `"deck-stage > [data-deck-active]"`.
-- `hideSelectors` is unnecessary — the overlay and tap-zones live in shadow DOM and aren't captured.
+- Only omit `hideSelectors` when the exporter actually excludes the shadow
+  controls. A browser screenshot includes painted Shadow DOM. In a temporary
+  capture context, enable `noscale`, hide the starter's `.export-hidden` controls
+  inside its open shadow root, and verify the active slide bounds and pixels.
+  Keep the original deck and its normal navigation intact.
 
 ### Speaker notes
 
-Read automatically from `<script type="application/json" id="speaker-notes">` and attached by index. You don't pass them.
+The compatible host reads `<script type="application/json" id="speaker-notes">`
+and attaches notes by index. For another generator, transfer notes explicitly.
+Reopen the package and compare the authored notes in slide order. Inspect native
+chart categories and values against the source and the actual embedded workbook.
+The [slide checks](../slide-design/references/editing-and-verification.md)
+describe the bundled inspector and renderer.
 
 ### Validation flags
 

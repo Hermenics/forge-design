@@ -27,6 +27,21 @@ Offline export cannot retain mandatory remote APIs without a real offline design
 The resource metadata/thumbnail recipe below applies only to its host bundler;
 deliver the actual downloadable self-contained output.
 
+## Check the actual file
+
+When inlining JavaScript, use an HTML-aware bundler. A literal closing script
+tag ends the HTML element even inside a JavaScript string or usage comment.
+Handle CSS imports and URLs relative to the file that declares them, including
+nested stylesheets. Preserve module order and the target's resource policy.
+
+Copy only the result to an empty directory and open it with a fresh offline
+browser context under `file://`. Check missing file requests as well as remote
+ones. Verify loaded artwork and fonts, custom-element registration, and a real
+interaction after reload. Repeat at the narrow target width. An aspect ratio
+combined with a minimum height can force an illustration wider than the
+viewport even when its parent fits. Measure the page and inspect the artwork
+after changing states. Disclose online features or unsupported browser APIs.
+
 ## Original browser / host recipe
 
 Export the current design as a single self-contained HTML file that works completely offline — no external dependencies.
@@ -82,7 +97,7 @@ IMPORTANT:
 - You must also do this for any external script tags that are imported and themselves reference resources — those scripts will be inlined by the bundler, but their resource references need to be lifted too
 - Be thorough! Missing even one resource means a broken image or missing asset in the final file
 
-### Step 3: Create a thumbnail (REQUIRED — the bundler will reject the file without it)
+### Step 3: Supply the original host bundler’s required thumbnail
 
 Create a lightweight SVG thumbnail that acts as a splash screen while the bundled file unpacks. This SVG should be a simplified, representative preview of the design — e.g. the key shapes, layout silhouette, or a branded loading visual. It doesn't need to be pixel-perfect, just visually representative so the user sees something meaningful instantly. It will be displayed TINY so a simple glyph on a vibrant color BG is enough.
 
@@ -119,10 +134,8 @@ Give the output file a friendly human name.
 
 Then open the bundled output with show_html TO CHECK IT WORKS — this is a private verification step for YOU, not the delivery mechanism. Check get_webview_logs for runtime errors (JS exceptions, failed decodes). If there are issues, fix the source file and re-run.
 
-### Step 6: Present for download — MANDATORY
+### Step 6: Deliver the file
 
-You MUST deliver the final file using **present_fs_item_for_download** pointing directly at the inlined HTML output. This is the ONLY correct way to hand off a standalone export.
-
-- Do NOT use show_html / show_to_user as the delivery step — those are preview tools, not download tools. The user cannot save the file from them.
-- Do NOT ask whether they want to download it — just call present_fs_item_for_download.
-- If you skip this step, the user has no way to get the file. This step is non-negotiable.
+In the original host, use `present_fs_item_for_download` for the inlined
+file. Elsewhere, provide the final standalone HTML through the available
+attachment or file link. A preview alone may not offer a way to save it.

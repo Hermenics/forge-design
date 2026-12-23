@@ -12,7 +12,7 @@ A presentation request needs a slide deck in the requested format. Never substit
 ## Detailed guidance
 
 - When the runtime exposes a presentation/PPTX skill, read and follow it for the actual authoring, live-session and export APIs; this skill provides slide-design and validation guidance but cannot create missing tool capabilities.
-- When evaluating this skill against another slide system, use the [benchmark protocol](../../evaluations/slide-design/benchmark-protocol.md); do not infer general parity from one deck or one export.
+- When evaluating this skill against another slide system, use the [benchmark protocol](references/benchmark-protocol.md); do not infer general parity from one deck or one export.
 - For narrative, visual direction, typography and layout, read [Composition](references/composition.md); use [Images and assets](references/images.md) when selecting or placing visual assets, and [Layout recipes](references/layout-recipes.md) for concrete structures.
 - For charts, diagrams and data accuracy, read [Data and diagrams](references/data-and-diagrams.md).
 - For existing PPTX files and evidence-based delivery, read [Editing and verification](references/editing-and-verification.md).

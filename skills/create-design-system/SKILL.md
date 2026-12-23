@@ -28,7 +28,16 @@ theme modes, assets, accessibility and behavior wherever they are in scope.
 Use native previews/catalogs for specimens and kits; document the public contracts
 and brand guidance. The automatic compiler, CSS-only token entrypoint, `.d.ts`,
 `@dsCard`, `_ds_bundle.js` and starting-point tags below apply only to their actual
-browser host. Ordinary projects use their real exports/build/preview conventions.
+browser host. Ordinary projects use their real exports, build and preview conventions.
+Honor the requested public API and file structure. Several named exports can
+share a module when the target supports it. Verify a consuming example using
+the public exports in the actual build.
+
+For a standalone React library, import the documented named exports into a
+clean consumer, load the published token and component styles, and build the
+specimen with the declared dependencies. Exercise every requested state in
+each theme, including keyboard focus and errors. Skip the host compiler
+instructions below unless that compiler actually processes the project.
 
 ## Direction and verification
 
@@ -89,7 +98,7 @@ Use this checklist for the relevant source material and requested scope; skip st
 - Include a `SKILL.md` when the user requests reusable brand guidance or the target host expects one.
 - In the compatible host, the Design System tab shows registered cards. Report the created scope and material caveats concisely; complete relevant checks first and do not promise perfection.
 
-Components
+Components for the compatible host compiler
 - These are the product's reusable UI primitives. When the user asks for a faithful, complete extraction, use the source-defined inventory and report any families that cannot be completed. For a scoped system or new direction, include only components needed by the brief and recurring product interactions. Do not require a standard component set; group components only as much as helps the project.
 - Enumerate the source inventory when completeness is in scope. Otherwise, track the requested subset and preserve that boundary. If a required family cannot be completed, state what remains and why.
 - Each component is one file `<Name>.jsx` (or `.tsx`) with `export function <Name>(props) {…}` — a named, PascalCase export; that name becomes the public API and the literal `export` keyword is required so the bundler picks it up. Keep them self-contained: import React only, reference styling via the CSS custom properties (no CSS-in-JS libs, no npm packages). Siblings may import each other with relative paths.
@@ -124,21 +133,21 @@ Guidance
 - When an available Figma integration exposes structured design context or variable inspection, use it to inspect relevant components and variables. Otherwise work from accessible references and disclose uncertainty.
 - If a source required for a faithful result is inaccessible, report exactly what could not be inspected and ask for access or a reattachment before claiming completeness. Do not infer component names, structures or values from unreadable material; continue with independent in-scope work only when it does not depend on that source.
 
-SKILL.md
-- When you are done, make this file compatible with the target agent's skill format and conventions so it can be reused across supported runtimes.
-- Create a SKILL.md file like this:
+Optional brand skill
+
+Only create a `SKILL.md` for requested reusable brand guidance or when the
+host requires it. Adapt the following example to the target's conventions.
+Use the exact filename and case of the guide you shipped.
 
 ```
-<skill-md>
 ---
 name: {brand}-design
-description: Use this skill to generate well-branded interfaces and assets for {brand}, either for production or throwaway prototypes/mocks/etc. Contains essential design guidelines, colors, type, fonts, assets, and UI kit components for protoyping.
+description: Use this skill to generate well-branded interfaces and assets for {brand}, either for production or throwaway prototypes/mocks/etc. Contains essential design guidelines, colors, type, fonts, assets, and UI kit components for prototyping.
 user-invocable: true
 ---
 
-Read the README.md file within this skill and inspect other relevant files.
+Read the readme.md file within this skill and inspect other relevant files.
 For visual artifacts, use a preview or export format supported by the selected host and request; for production code, follow the target project's stack and integration conventions.
 If the user invokes this skill without further guidance, infer a useful next step from the available context and ask only about missing choices that would materially affect the result.
-</skill-md>
 ```
 In hosts that expose a Design System file type in the Share menu, mention it when relevant to sharing the result with the user's organization.

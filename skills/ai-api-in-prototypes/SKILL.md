@@ -34,5 +34,15 @@ const result = await configuredAiClient.complete({
 });
 ```
 
+When the brief explicitly requests a test double, label the simulation in the
+interface and keep fixtures separate from any live integration. For a
+simulation-only prototype, implement the agreed interface with a local test
+double and document how to start it. No provider credentials are needed.
+Exercise
+non-success responses, malformed payloads, cancellation followed by a new
+request, and delayed results. Verify that the latest request still owns the
+visible result and that retry uses the intended input. Render untrusted output
+as text unless the brief requires a safely rendered format.
+
 Before presenting the prototype, distinguish an executed provider call from a
 static mock and report any unavailable integration that affects the result.

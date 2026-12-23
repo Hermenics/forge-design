@@ -1,11 +1,11 @@
 # Forge Sandbox installation and use
 
-The sandbox is managed by the Website Replication CLI. It requires Linux, Python 3.10+, a local rootless Podman or Docker Engine runtime, cgroup v2, seccomp, and AppArmor or SELinux. No runtime is installed automatically, and setup never invokes `sudo` or changes host firewall settings. See [runtime compatibility](RUNTIME-COMPATIBILITY.md) for which profiles are homologated.
+The sandbox is managed by the Website Replication CLI. It requires Linux, Python 3.10+, a local rootful Docker Engine managed by a non-root user, cgroup v2, seccomp, and AppArmor or SELinux. No runtime is installed automatically, and setup never invokes `sudo` or changes host firewall settings. See [runtime compatibility](RUNTIME-COMPATIBILITY.md) for which profiles are homologated.
 
 ## Install the image profile
 
 ```sh
-cd ~/forge-design/skills/website-replication
+# From the directory containing the website-replication SKILL.md
 python engine/forge.py sandbox doctor
 python engine/forge.py sandbox setup
 python engine/forge.py sandbox doctor

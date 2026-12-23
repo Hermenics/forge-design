@@ -27,6 +27,11 @@ Choose paper dimensions/pagination before layout, keep selectable text and avoid
 clipped or orphaned content. An on-screen document viewer is not an exported
 PDF/DOCX. Preserve typography, tables, captions and hierarchy in the actual format.
 
+In a local browser, the flowing `doc-page` preview size does not pin the
+printed sheet. Select the actual paper in the print engine. For explicit
+pages, respect the component's fixed page box. Inspect the resulting PDF
+dimensions, repeated table headers and row boundaries on every sheet.
+
 ## Original browser / host recipe
 
 Create a document (resume, one-pager, memo, letter, report, guide,

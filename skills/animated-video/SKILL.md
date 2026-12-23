@@ -71,7 +71,15 @@ of the requested experience.
 
 With this starter, the stage renders inside <svg><foreignObject>. A black screenshot may be a capture artifact or a real rendering failure. Compare the live preview with another capture path or exported frame before diagnosing it; do not discard a black result without evidence.
 
-WATCH the video before calling it done: stills at hand-picked timestamps hide exactly the boundary bugs (pops, mistimed motion) that make a piece feel disjointed. Build a filmstrip with ONE multi_screenshot call — in each step's code, seek by dispatching `new CustomEvent('data-om-seek-to-time-frame', {detail: {time: T, sync: true}})` on `document.querySelector('[data-om-exportable-video-with-duration-secs]')`, with T values straddling every scene boundary (boundary ±0.15s; boundaries are the running sums of your OM_SCENES durs) plus a mid-scene anchor or two (12-step cap per call — on long pieces spend the steps on boundaries). Two adjacent captures that don't visually match are a discontinuity to fix.
+Review continuous playback and sample a filmstrip around each scene
+boundary. With the browser event contract, dispatch
+`new CustomEvent('data-om-seek-to-time-frame', {detail: {time: T, sync: true}})`
+on the single export root. Use the host capture tool when available or a local
+browser harness. Check the first and last frames, mid-scene anchors and the
+moments immediately before and after each boundary (for example ±0.15 s).
+Distinguish intentional cuts from jumps in objects meant to move continuously.
+Seek away and back to an interior time and compare the same rendered region.
+Verify that the frame holds until playback resumes.
 
 Extract reusable components when repetition or independent scene responsibilities
 make them easier to tune. Keep one-off elements local when that is clearer.
@@ -98,8 +106,8 @@ IF YOU ARE BUILDING ON AN ANIMATIONS STARTER (`animations_v3.jsx`, or `animation
 Only for a page built WITHOUT the starter, implement the contract yourself:
 
 - Put `data-om-exportable-video-with-duration-secs="<N>"` on the ONE root element you want exported (N ≤ 300; longer is clamped). Exactly one element in the document may carry this attribute — never nest it.
-- That element MUST listen for the custom event `data-om-seek-to-time-frame` (`detail: {time, frame}`): on receipt, pause playback and synchronously render that exact timestamp so every visible child is at that point.
+- That element MUST listen for the custom event `data-om-seek-to-time-frame` with a finite `detail.time` in seconds. Accept optional `frame` and `sync` fields without requiring either. Pause playback, cancel pending updates and synchronously render that timestamp across all children.
 - Nested `<video>` elements that should contribute audio must carry `data-om-exportable-video-play-start`, `data-om-exportable-video-play-end` (seconds into the source), and optionally `data-om-exportable-video-play-speed`; they loop within [start,end] at that speed and their audio is mixed into the export. Keep their visual frame in sync with the timeline yourself (set `video.currentTime` from the seek event / your clock).
 - For best results, make the root an `<svg><foreignObject>` wrapper and inline your @font-face rules into it once — the exporter then serializes the svg directly per frame (fast, pixel-perfect). A plain div works too, just slower (full-page snapshot per frame).
 
-A page carrying this contract also gets a live timeline under the preview — the host scrubs and plays it by dispatching the same seek event, so treat every seek as pause-and-hold (don't resume your own clock until seeks stop arriving).
+A page carrying this contract also gets a live timeline under the preview — the host scrubs and plays it by dispatching the same seek event, so treat every seek as pause-and-hold (resume only on a play action).

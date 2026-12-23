@@ -27,11 +27,23 @@ data provenance and required attribution. For static exports, use an actually
 exportable map/geometry representation; do not assume live tiles can be captured
 or redistributed. The pinned scripts below belong to the standalone browser path.
 
+## Check placement and export
+
+Confirm coordinate order, units, orientation and projection parameters before
+plotting. Compare at least two known positions and their relative spacing with
+an independent calculation or trusted reference. Inspect labels near the bounds
+at the smallest requested size and open any exported asset on its own. Keep
+the source and required credit visible in the export. A point-only brief can
+use a labelled coordinate grid without inventing geographic outlines.
+
 ## Original browser / host recipe
 
 Geographic maps are data problems, not drawings: never freehand country outlines, coastlines, or street layouts — hand-drawn geography is reliably wrong, and users notice. Load real geometry and render it.
 
-Build every map page as plain HTML — a .html file with ordinary <script> tags, NEVER a .dc.html Design Component, even when every other design in the project is one: DC confines scripts to <helmet>, whose mount timing races the map container — the same call the data-viz and 3D skills make.
+For a compatible host that restricts script placement, put interactive
+browser maps in ordinary HTML so scripts can mount after the map container.
+Static exports can render supplied geographic data directly to SVG without
+client-side JavaScript. Verify the actual output in the requested viewer.
 
 For static browser maps, D3-Geo with TopoJSON is one available route for rendering real geometry. When choosing it, the following pinned source and tags are the compatible host recipe; other stacks should use their existing renderer or data source:
 

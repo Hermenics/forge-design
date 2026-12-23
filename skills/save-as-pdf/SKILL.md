@@ -27,6 +27,13 @@ current content/state, preserve fonts/assets, decide flowing/fixed pagination,
 finish animations intentionally, and verify page count and clipping. Browser
 version stamps/dialog tools apply only when supplied by the actual host.
 
+For local browser export, open a fresh print copy with the same relative
+asset layout. Use the browser's print-to-PDF API with background graphics
+enabled and default URL/date headers disabled. For explicit pages, honor
+the component's CSS page size. For flowing content, select the target
+format in the print engine. Confirm page boxes, links and selectable text
+by reopening the PDF. Check that the original source remains unchanged.
+
 ## Original browser / host recipe
 
 Reformat the current HTML design into a paginated, paper-ready PDF. The "Instant" export already gives the user a PDF at the design's native pixel size — this path is for when they want real pages.
@@ -51,12 +58,18 @@ Reformat the current HTML design into a paginated, paper-ready PDF. The "Instant
 
    **A fixed-canvas design (poster, social graphic, infographic) also goes through the doc_page rebuild, with one decision: the page.** Print it at its true dimensions — `<doc-page width="18in" height="24in" margin="0">`, the page IS the design (use explicit width/height ONLY when the user gives or implies a real physical size) — or scale it onto standard paper — `<doc-page size="letter" content-width="960px" content-height="1440px">` (`size="a4"` when the user is clearly metric), where the content lays out at its authored size and the component scales it to fit that sheet's printable area. Scaled-fit is the ONE place a named size still matters: the component must compute the fit against a known sheet (the export dialog re-fits to the user's actual paper choice at print time where available). When the user's intent between the two isn't clear from their request, ask — in plain terms (print it poster-sized, or fit it onto regular paper?) — before exporting. Never hand-scale with your own CSS transforms; the component owns the scaling either way.
 
-   In every copy, add the color-adjust rule so backgrounds and colors match the preview — do NOT strip backgrounds from the design:
+   Inspect the starter's print styles first. The current `doc-page.js`
+   already preserves backgrounds and advances CSS animations in print,
+   including pseudo-elements. Where a compatible source lacks these rules,
+   apply them only to the print copy. For example:
    ```css
    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
    ```
 
-   **Jump animations to their end state.** Do NOT use `animation: none` (that reverts fade-ins to the hidden base). Instead freeze every animation at its final frame and disable transitions:
+   For entrance animations that must finish visible, preserve the intended
+   final frame. Removing the animation can leave the hidden base style.
+   The following fallback works for simple CSS entrances. Check loops,
+   exit animations and script-driven states separately in the exported PDF.
    ```css
    * { animation-delay: -99s !important; animation-duration: .001s !important;
        animation-iteration-count: 1 !important; animation-fill-mode: both !important;

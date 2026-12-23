@@ -46,6 +46,9 @@ EVIDENCE_MAX_FILES = 20_000
 EVIDENCE_MAX_ENTRIES = 24_000
 EVIDENCE_MAX_DEPTH = 32
 EVIDENCE_MAGIC = b'FORGE-EVIDENCE/1\n'
+# Darwin aliases /tmp to /private/tmp. Keep the strict no-symlinks check
+# on cleanup by creating the offline test workspaces at the canonical path.
+SHORT_ROOT = Path('/private/tmp') if sys.platform == 'darwin' else Path('/tmp')
 AT_FDCWD = -100
 RENAME_NOREPLACE = 1
 MAX_SPEC_BYTES = 1024 * 1024
@@ -238,6 +241,8 @@ def _choose_runtime(requested: str | None = None) -> tuple[str | None, dict]:
         if requested not in RUNTIMES:
             raise ValueError('Runtime must be podman or docker')
         return requested, _runtime_info(requested)
+    if platform.system() != 'Linux':
+        return None, _runtime_info('none')
     unavailable = []
     for runtime in RUNTIMES:
         if not shutil.which(runtime):
@@ -770,7 +775,7 @@ def _remove_run_files(run_id: str) -> None:
     errors = []
     if state.exists() or state.is_symlink():
         record = _read_json(state)
-        short_dir = Path('/tmp') / f'forge-v51-{run_id}'
+        short_dir = SHORT_ROOT / f'forge-v51-{run_id}'
         if Path(record.get('short_dir', '')) != short_dir:
             errors.append('Unexpected Forge temporary directory')
         else:
@@ -876,7 +881,7 @@ def _new_run(runtime: str, prefix: str = '', *, evidence_parent: Path | None = N
     root = _state_dir()
     run_id = (prefix + os.urandom(10).hex())[:64]
     work = root / 'work' / run_id
-    short_dir = Path('/tmp') / f'forge-v51-{run_id}'
+    short_dir = SHORT_ROOT / f'forge-v51-{run_id}'
     record = {'run_id': run_id, 'runtime': runtime, 'owner_pid': os.getpid(),
               'owner_start': _owner_start(os.getpid()), 'created': int(time.time()), 'short_dir': str(short_dir)}
     if evidence_parent is not None:
@@ -931,7 +936,7 @@ def _worker_error(runtime: str, resource_id: str, returncode: int) -> str:
 
 
 def _start_source_broker(run_id: str, origins: tuple[str, ...], deadline: int) -> tuple[subprocess.Popen, Path]:
-    directory = Path('/tmp') / f'forge-v51-{run_id}' / 'source-broker'
+    directory = SHORT_ROOT / f'forge-v51-{run_id}' / 'source-broker'
     directory.mkdir(mode=0o700)
     path = directory / 'egress.sock'
     command = [sys.executable, '-E', '-s', '-B', str(ENGINE / 'source_broker.py'),
@@ -1195,6 +1200,18 @@ def _finalize_evidence(stage: Path, output: Path, audit: str = '') -> tuple[int,
 
 
 def _publish_evidence(stage: Path, output: Path) -> None:
+    # Offline evidence tests exercise native atomic no-replace on both hosts.
+    # The Linux-only capture eligibility check remains independent of this helper.
+    if sys.platform == 'darwin':
+        rename_excl = 0x00000004  # RENAME_EXCL in Darwin sys/stdio.h
+        rename = ctypes.CDLL(None, use_errno=True).renamex_np
+        rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        rename.restype = ctypes.c_int
+        if rename(os.fsencode(stage), os.fsencode(output), rename_excl):
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error), str(output))
+        return
+
     # Linux rename without replacement keeps publication atomic even for an empty destination.
     try:
         rename = ctypes.CDLL(None, use_errno=True).renameat2
@@ -1327,7 +1344,7 @@ def _capture_run(args) -> dict:
         run_id, work = _new_run(runtime, evidence_parent=output.parent)
         preview_dir = None
         if local_tuple:
-            preview_dir = Path('/tmp') / f'forge-v51-{run_id}' / 'preview'
+            preview_dir = SHORT_ROOT / f'forge-v51-{run_id}' / 'preview'
             preview_dir.mkdir(mode=0o700)
             relay = PreviewRelay(str(preview_dir / 'relay.sock'), local_origin)
             relay_thread = threading.Thread(target=relay.serve_forever, kwargs={'poll_interval': 0.2}, daemon=True)
@@ -1354,7 +1371,7 @@ def _capture_run(args) -> dict:
         if proxy_volume:
             env['FORGE_PROXY_SOCKET'] = PROXY_SOCKET_PATH
         capture_args = _capture_command(args, fixture, spec)
-        sink_dir = Path('/tmp') / f'forge-v51-{run_id}' / 'evidence-sink'
+        sink_dir = SHORT_ROOT / f'forge-v51-{run_id}' / 'evidence-sink'
         sink_dir.mkdir(mode=0o700)
         if output.exists() or output.is_symlink():
             raise FileExistsError(f'Use an unused output directory: {output}')
@@ -1491,7 +1508,7 @@ def _probe_proxy_paths(runtime: str, profile: dict) -> dict:
         server_thread = threading.Thread(target=server.serve_forever, daemon=True)
         server_thread.start()
         origin = f'http://127.0.0.1:{server.server_port}'
-        preview_dir = Path('/tmp') / f'forge-v51-{run_id}' / 'preview'
+        preview_dir = SHORT_ROOT / f'forge-v51-{run_id}' / 'preview'
         preview_dir.mkdir(mode=0o700)
         relay = PreviewRelay(str(preview_dir / 'relay.sock'), origin)
         relay_thread = threading.Thread(target=relay.serve_forever, kwargs={'poll_interval': 0.2}, daemon=True)

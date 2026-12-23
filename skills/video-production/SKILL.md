@@ -105,7 +105,7 @@ Inspect the encoded MP4 itself:
 python3 SKILL_DIR/scripts/media_review.py draft.mp4 --out work/draft-review --analyze
 ```
 
-Read the report, open contact sheets, inspect transition strips, and listen if supported. Check opening/payoff, captions, first/last frames, every join, sync, and mobile legibility. Black/silence detection flags candidates, not automatic failures.
+Choose a fresh review directory per export so an earlier report remains available for comparison. Read the report, open contact sheets, inspect transition strips, and listen if supported. Check opening/payoff, captions, first/last frames, every join, sync, and mobile legibility. Black/silence detection flags candidates, not automatic failures.
 
 Apply [quality.md](references/quality.md). Fix story, continuity, readability, and audio problems before decorative polish. Re-render affected segments, then the complete master and final checks. File size alone does not validate a video.
 
@@ -117,7 +117,9 @@ Read [social.md](references/social.md) for platform safe areas, first-view reada
 
 ## 7. Deliver a reusable result
 
-Deliver `final.mp4`, editable source, brief/timeline, and a short `REPORT.md`. Add captions and full-length WAV stems when requested or useful for remixing. Record provenance and factual uncertainty.
+Use the requested filename, container and codec. For an unspecified MP4
+filename, use `final.mp4`. Deliver the actual export with editable source,
+brief or timeline, and a short `REPORT.md`. Add captions and full-length WAV stems when requested or useful for remixing. Record provenance and factual uncertainty.
 
 State actual format/duration, editorial choices, render command/versions, measured results, checks performed, checks not performed, and remaining limitations. Do not claim universal approval when visual/listening review was impossible.
 
@@ -129,5 +131,5 @@ For feedback, revise the relevant beat in the existing project and preserve succ
 - `scripts/render_edl.py`: validated, frame-quantized straight-cut assembly with separate-audio offset. Baseline only; no semantic selection, tracking, J/L cuts, captions, or compositing. Schema in [tools.md](references/tools.md).
 - `scripts/map_captions.py`: remap verified source words through a baseline edit map and generate grouped SRT; rejects clipped word boundaries. Needs Python stdlib.
 - `scripts/synth_audio.py`: deterministic original simple music/timed effects. Needs NumPy. Adapt the composition; it is a starting point.
-- `scripts/render_html.mjs`: capture a scene with `window.renderAt(seconds)` to MP4. Needs Playwright/Chromium and FFmpeg. Optional WAV is explicitly muxed.
+- `scripts/render_html.mjs`: capture a scene with `window.renderAt(seconds)` to MP4. Needs Playwright, Chromium and FFmpeg. Use [the browser option](references/tools.md#deterministic-html-fallback) to select a compatible installed executable when needed. Optional WAV is explicitly muxed.
 - `assets/starter.html`: original seekable Canvas example. Copy and replace the design/content; never deliver it unchanged for an unrelated request.

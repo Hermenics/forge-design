@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Repair counter</title>
+<style>
+:root { --ink: #16293c; --paper: #fff; --mint: #ade7d7; }
+body { background: var(--paper); color: var(--ink); margin: 2rem; font: 16px system-ui; }
+button { width: 12rem; height: 3rem; font: inherit; color: var(--paper); background: var(--mint); border: 0; border-radius: .4rem; }
+button:hover { outline: 2px solid var(--ink); }
+</style>
+</head>
+<body>
+<h1>Repair counter</h1>
+<button data-comment-anchor="repair-add" type="button">Log a repair</button>
+<output aria-live="polite">0</output>
+<script>
+const count = document.querySelector("output");
+document.querySelector("button").onclick = () => count.value = Number(count.value) + 1;
+</script>
+</body>
+</html>

@@ -103,7 +103,11 @@ separation — the silhouette carries the object.
 ## Verify the exported model
 
 For a requested export, generate and reimport the file through an available
-compatible loader/viewer. Check geometry, scale, required parts, materials and
+compatible loader/viewer in an empty scene. Compare evaluated world-space
+bounds across all model meshes, excluding cameras and staging geometry. Check
+the target unit and up axis explicitly. For example, Blender uses Z up while
+glTF uses Y up and meters. Apply object and parent transforms once when
+measuring vertices. Check geometry, scale, required parts, materials and
 hierarchy for that format; keep OBJ/MTL resources together. State format-specific
 losses. A reviewed viewer is not evidence that its downloaded GLB/OBJ is valid.
 If reimport is unavailable, distinguish viewer validation from export validation.

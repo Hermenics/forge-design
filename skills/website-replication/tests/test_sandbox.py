@@ -188,6 +188,22 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(sandbox._seccomp_profile_matches('podman', docker_option))
         self.assertFalse(sandbox._seccomp_profile_matches('docker', 'seccomp=unconfined'))
 
+    def test_unsupported_platforms_stop_before_runtime_contact(self):
+        for system in ('Darwin', 'Windows'):
+            with self.subTest(system=system), patch.object(sandbox.platform, 'system', return_value=system), \
+                    patch.object(sandbox, '_run') as run:
+                report = sandbox._runtime_info('docker')
+                self.assertFalse(report['eligible'])
+                self.assertEqual(report['mode'], 'unsupported-platform')
+                selected, automatic = sandbox._choose_runtime()
+                self.assertIsNone(selected)
+                self.assertEqual(automatic['mode'], 'unsupported-platform')
+                self.assertFalse(automatic['eligible'])
+                run.assert_not_called()
+
+    @patch.object(sandbox.platform, 'system', lambda: 'Linux')
+    @patch.object(sandbox, 'UID', 1000)
+    @patch.dict(os.environ, {}, clear=True)
     def test_docker_requires_local_engine_seccomp_lsm_and_cgroup_v2(self):
         info = {
             'SecurityOptions': ['name=seccomp,profile=default', 'name=apparmor'],
@@ -212,6 +228,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(report['mode'], 'docker-rootful')
         self.assertFalse(report['rootless'])
 
+    @patch.object(sandbox.platform, 'system', lambda: 'Linux')
+    @patch.object(sandbox, 'UID', 1000)
+    @patch.dict(os.environ, {}, clear=True)
     def test_remote_docker_context_is_not_eligible(self):
         info = {'SecurityOptions': ['name=seccomp,profile=default', 'name=apparmor'], 'CgroupVersion': '2'}
 
@@ -228,6 +247,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(report['eligible'])
         self.assertIn('Remote Docker contexts', report['reason'])
 
+    @patch.object(sandbox.platform, 'system', lambda: 'Linux')
+    @patch.object(sandbox, 'UID', 1000)
+    @patch.dict(os.environ, {}, clear=True)
     def test_root_user_cannot_manage_capture_runtime(self):
         with patch.object(sandbox, 'UID', 0), patch.object(sandbox.shutil, 'which', return_value='/usr/bin/docker'):
             report = sandbox._runtime_info('docker')
@@ -235,6 +257,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(report['eligible'])
         self.assertEqual(report['mode'], 'root-user')
 
+    @patch.object(sandbox.platform, 'system', lambda: 'Linux')
+    @patch.object(sandbox, 'UID', 1000)
+    @patch.dict(os.environ, {}, clear=True)
     def test_remote_docker_host_override_is_rejected_before_runtime_contact(self):
         with patch.dict(os.environ, {'DOCKER_HOST': 'tcp://remote.example:2376'}, clear=True), \
                 patch.object(sandbox.shutil, 'which', return_value='/usr/bin/docker'), \
@@ -244,6 +269,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn('Remote Docker contexts', report['reason'])
         run.assert_not_called()
 
+    @patch.object(sandbox.platform, 'system', lambda: 'Linux')
     def test_auto_selection_uses_eligible_docker_profile(self):
         path = {'podman': Path('/missing/podman-profile'), 'docker': Path('/locked/docker-profile')}
         with patch.object(sandbox.shutil, 'which', return_value='/usr/bin/runtime'), \
@@ -255,6 +281,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(runtime, 'docker')
         self.assertTrue(info['eligible'])
 
+    @patch.object(sandbox.platform, 'system', lambda: 'Linux')
+    @patch.object(sandbox, 'UID', 1000)
+    @patch.dict(os.environ, {}, clear=True)
     def test_podman_remains_blocked_without_verified_shared_storage(self):
         info = {'host': {'security': {'rootless': True, 'seccompEnabled': True, 'apparmorEnabled': True},
                          'cgroupVersion': 'v2'}}
@@ -342,7 +371,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_worker_deadline_bounds_and_normal_exit(self):
         short = sandbox._bounded_command(['/usr/bin/true'], 1)
-        slow = sandbox._bounded_command(['/usr/bin/sleep', '10'], 1)
+        slow = sandbox._bounded_command([sys.executable, '-c', 'import time; time.sleep(10)'], 1)
         self.assertEqual(subprocess.run(short, timeout=4, check=False).returncode, 0)
         self.assertEqual(subprocess.run(slow, timeout=4, check=False).returncode, -signal.SIGKILL)
         for seconds in (0, True, 7200 + sandbox.PROXY_STARTUP_GRACE + 1):
@@ -378,7 +407,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_run_cleanup_removes_the_recorded_evidence_stage_only(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'XDG_STATE_HOME': folder}):
-            parent = Path(folder) / 'project'
+            parent = Path(folder).resolve() / 'project'
             parent.mkdir()
             run_id, work = sandbox._new_run('docker', 'unit-', evidence_parent=parent)
             try:
@@ -395,7 +424,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_run_cleanup_preserves_non_stage_data_and_keeps_the_recovery_record_on_failure(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'XDG_STATE_HOME': folder}):
-            parent = Path(folder)
+            parent = Path(folder).resolve()
             run_id, work = sandbox._new_run('docker', 'unit-', evidence_parent=parent)
             stage = sandbox._stage_path(parent, run_id)
             record = sandbox._state_dir() / 'runs' / f'{run_id}.json'
@@ -480,7 +509,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_observation_spec_stays_inside_project_and_rejects_links(self):
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
+            root = Path(folder).resolve()
             project, home = root / 'project', root / 'home'
             project.mkdir()
             home.mkdir()

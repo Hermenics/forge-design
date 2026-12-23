@@ -32,8 +32,15 @@ Use wireframes to clarify the requested layout and flow. If the user asks for
 exploration or leaves a consequential structural choice open, show a few distinct
 approaches; if they specify a view, make that view. Use only as much copy, color
 and visual detail as needed to communicate hierarchy and behavior. A sketch-like
-treatment is one option, not the required look. In a compatible browser host,
-present multiple options as a vertical stack:
+treatment is one option, not the required look. For a single layout or storyboard, keep one reading sequence. Label the
+entry, major decisions, outcomes and return paths. Distinguish static
+annotations from usable controls. Check the order again when panels stack.
+
+### Multiple alternatives only
+
+Apply the following comparison template only when comparing alternatives
+in a compatible browser host. Individual steps in one storyboard are not
+competing options.
 
 Present multiple design options as a vertical stack of turns — each turn of options is its own `<section>`, newest turn at the **top**, and every option gets a stable `{turn}{letter}` id (`1a`, `1b`, `2a`…) that the user references back in chat and you cross-link between turns. Always include `<meta name="design_doc_mode" content="canvas">` in `<helmet>` — the host provides pan/zoom, so the user can freely zoom out on designs wider than the viewport.
 

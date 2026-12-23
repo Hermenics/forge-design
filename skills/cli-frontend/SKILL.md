@@ -57,7 +57,10 @@ Observe app rendering in a real terminal or a known terminal emulator and run
 the primary keyboard flow through a PTY. Use representative narrow and wide
 sizes. Check resizing during work, navigation away from live output,
 interruption and recovery. Exercise the actual pipe and plain modes apart from
-the interactive run. Inspect at least one consequential state as well as the
+the interactive run. When shrinking and expanding a terminal, verify the
+emulator's visible columns and rows after each resize. Compare the focused
+record, work in progress and shortcuts before and after resizing. Raw buffer
+history may still contain cells outside the viewport. Inspect at least one consequential state as well as the
 opening screen. When the interface redraws or streams, check idle cost, input
 latency and visible flicker with real output. Keep observed limitations in the
 handoff.

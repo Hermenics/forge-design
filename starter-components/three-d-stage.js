@@ -2,6 +2,9 @@
 // Copied omelette starter. Re-running copy_starter_component with this kind overwrites this file with the latest version (page content is unaffected).
 /* BEGIN USAGE */
 /**
+ * In these examples, remove the backslash from closing script tags when
+ * writing HTML. It protects this comment when the starter itself is inlined.
+ *
  * <three-d-stage> — 3D object viewer + exporter shell (three.js).
  *
  * The stage owns the whole scene: WebGL renderer, neutral studio lighting
@@ -31,12 +34,12 @@
  *       "https://unpkg.com/three@0.184.0/examples/jsm/exporters/GLTFExporter.js": "sha384-VofkvpG6HERhFCYbsUOHeNXBCqID2nfqkQqnVzE1jc/oPcz+qJ13ADdXH08hE+cQ"
  *     }
  *   }
- *   </script>
+ *   <\/script>
  *
  * Usage:
  *   <style>three-d-stage:not(:defined){visibility:hidden}</style>
  *   <three-d-stage name="rocket"></three-d-stage>
- *   <script src="three-d-stage.js"></script>
+ *   <script src="three-d-stage.js"><\/script>
  *   <script type="module">
  *     const stage = document.querySelector('three-d-stage');
  *     const { THREE } = await stage.ready;
@@ -44,7 +47,7 @@
  *     // …build the model out of named meshes with named materials —
  *     // the names become the o / usemtl entries in the exported OBJ…
  *     stage.setObject(model);
- *   </script>
+ *   <\/script>
  *
  * Attributes:
  *   name       — export file basename (default "model")

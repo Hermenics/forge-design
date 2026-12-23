@@ -27,6 +27,11 @@ from HTML. Include integration/build steps, state ownership, screen IDs, native
 units, platform behavior and known gaps. An HTML preview is optional and clearly
 labeled when it exists.
 
+Verify the package after extracting it into a clean directory. Check that
+documented entry points and relative imports resolve there. Build with the
+declared dependencies and exercise a representative state change. Identify
+any dependency on a local environment, network service or excluded asset.
+
 ## Original browser / host recipe
 
 Create a comprehensive handoff package so a developer or coding agent can implement this design in a real codebase.
@@ -50,11 +55,14 @@ Create a comprehensive handoff package so a developer or coding agent can implem
 Brief description of what this design is for and what it accomplishes.
 
 ## About the Design Files
-State clearly that the files in this bundle are **design references created in HTML** — prototypes showing intended look and behavior, not production code to copy directly. Explain that the task is to **recreate these HTML designs in the target codebase's existing environment** (React, Vue, SwiftUI, native, etc.) using its established patterns and libraries — or, if no environment exists yet, to choose the most appropriate framework for the project and implement the designs there.
+Describe each file by its intended use. For reference-only HTML, explain
+how to reproduce the behavior in the target project's framework. For existing
+target-stack code, document its exports, dependencies, integration and remaining
+work. Distinguish compiled previews from the components that produce them.
 
 ## Fidelity
 State clearly whether the mocks/prototypes created in this conversation are:
-- **High-fidelity (hifi)**: Pixel-perfect mockups with final colors, typography, spacing, and interactions. The developer should recreate the UI pixel-perfectly using the codebase's existing libraries and patterns.
+- **High-fidelity (hifi)**: Detailed visuals and interaction states. Document any differences from production and the fidelity actually checked.
 - **Low-fidelity (lofi)**: Wireframes or rough layouts showing structure and flow. The developer should use these as a guide for layout and functionality but apply the codebase's existing design system for styling.
 
 ## Screens / Views
@@ -101,12 +109,12 @@ List the HTML/CSS/JS files in the project that contain the design, so the develo
 
 3. **Copy relevant design files** into the handoff folder (the HTML prototypes, any component files, etc.)
 
-4. **Use the `present_fs_item_for_download` tool** with the handoff folder path so the user can download it as a zip.
+4. **Deliver the verified handoff** as a folder or ZIP using the available file delivery path and the requested format.
 
 ### Important Notes
 
 - Be extremely precise about measurements, colors, and typography — the developer will rely on this documentation
-- Make sure the README states up front that the bundled HTML files are **design references**, and that the user's described behavior should be understood as recreating those designs in the target app's existing environment (or the best choice of framework if none exists yet) — not shipping the HTML directly
+- Identify the source of truth and distinguish reference files, prototypes and reusable implementation.
 - If the design uses third-party brand assets, mention that implementation should follow the existing brand system and usage requirements.
-- After creating, ask user if they want screenshots of the designs to be included. Don't include them by default.
-- The README should be self-sufficient — a developer who wasn't in this conversation should be able to implement the design from the README alone
+- Include screenshots only when requested. Keep QA captures separate by default.
+- Write for someone who did not see the conversation. For reference-only designs, explain what to implement. For working target-stack code, identify the reusable source, integration steps, verified behavior and remaining production work.

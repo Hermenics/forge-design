@@ -8,9 +8,9 @@ import os from 'node:os';
 import {spawnSync} from 'node:child_process';
 const require = createRequire(import.meta.url);
 
-function run(binary,args) {
-  const result=spawnSync(binary,args,{encoding:'utf8',maxBuffer:16*1024*1024});
-  if(result.error || result.status!==0) throw new Error(`${binary}: ${result.error?.message || result.stderr}`);
+function run(binary,args,timeout=120000) {
+  const result=spawnSync(binary,args,{encoding:'utf8',maxBuffer:16*1024*1024,timeout,killSignal:'SIGKILL'});
+  if(result.error || result.status!==0) throw new Error(`${binary}: ${result.error?.message || result.stderr || result.signal || result.status}`);
   return result.stdout;
 }
 async function exists(p) {try{await fs.access(p);return true;}catch{return false;}}
@@ -18,11 +18,17 @@ async function main() {
   const args=process.argv.slice(2);
   const input=args.shift();
   if(!input || input==='--help') {
-    console.log('node render_html.mjs scene.html --out final.mp4 [--audio mix.wav] [--keep-frames]');
+    console.log('node render_html.mjs scene.html --out final.mp4 [--audio mix.wav] [--browser /path/to/chrome] [--keep-frames]');
     return;
   }
-  let output,audio,keep=false;
+  let output,audio,executablePath,keep=false;
   while(args.length){const arg=args.shift();if(arg==='--out') output=args.shift();
+    else if(arg==='--browser') {
+      const requested=args.shift();
+      if(!requested || requested.startsWith('--')) throw new Error('--browser needs an executable path');
+      executablePath=await fs.realpath(requested);
+      if(!(await fs.stat(executablePath)).isFile()) throw new Error('--browser must identify a file');
+    }
     else if(arg==='--audio') audio=args.shift();else if(arg==='--keep-frames') keep=true;
     else throw new Error(`Unknown argument ${arg}`);}
   if(!output) throw new Error('--out is required');
@@ -37,7 +43,7 @@ async function main() {
   const temp=await fs.mkdtemp(path.join(os.tmpdir(),'video-capture-'));
   let browser;
   try{
-    browser=await pw.chromium.launch({headless:true,args:['--allow-file-access-from-files']});
+    browser=await pw.chromium.launch({headless:true,executablePath,args:['--allow-file-access-from-files']});
     const page=await browser.newPage();const errors=[];
     page.on('pageerror',e=>errors.push(e.message));
     await page.route(/^https?:/,route=>{errors.push(`External dependency blocked: ${route.request().url()}`);return route.abort();});
@@ -58,8 +64,12 @@ async function main() {
     if(geometry.tag!=='CANVAS'||geometry.width!==width||geometry.height!==height) throw new Error('Canvas geometry mismatches VIDEO');
     const bounds=await canvas.boundingBox();
     if(!bounds||Math.abs(bounds.width-width)>.01||Math.abs(bounds.height-height)>.01) throw new Error('Canvas CSS size must equal VIDEO size');
+    let audioRate='192k';
     if(audio){const info=JSON.parse(run('ffprobe',['-v','error','-show_streams','-show_format','-of','json',audio]));
       const stream=info.streams.find(s=>s.codec_type==='audio');
+      // The native AAC encoder can stall on some mono signals at 192 kb/s.
+      // Preserve the original channel layout and use a mono encoding rate.
+      if(stream?.channels===1) audioRate='128k';
       if(!stream||Number(stream.duration??info.format.duration)+1/48000<duration) throw new Error('Audio missing or shorter than video');}
     for(let i=0;i<count;i++){
       await page.evaluate(t=>window.renderAt(t),i/fps);
@@ -70,14 +80,14 @@ async function main() {
     const target=path.join(temp,'master.mp4');
     const command=['-v','error','-framerate',String(fps),'-i',path.join(temp,'%06d.png')];
     if(audio) command.push('-i',audio);
-    command.push('-map','0:v:0');if(audio)command.push('-map','1:a:0','-c:a','aac','-b:a','192k','-ar','48000');
+    command.push('-map','0:v:0');if(audio)command.push('-map','1:a:0','-c:a','aac','-b:a',audioRate,'-ar','48000');
     command.push('-t',String(duration),'-c:v','libx264','-preset','fast','-crf','18','-pix_fmt','yuv420p','-threads','2','-movflags','+faststart',target);
-    run('ffmpeg',command);
+    run('ffmpeg',command,Math.max(120000,duration*60000));
     const probe=JSON.parse(run('ffprobe',['-v','error','-count_frames','-select_streams','v:0','-show_entries','stream=nb_read_frames,width,height','-of','json',target]));
     if(Number(probe.streams[0].nb_read_frames)!==count||probe.streams[0].width!==width||probe.streams[0].height!==height) throw new Error('Encoded frame count/geometry differs from plan');
     // copyFile works across filesystems and does not remove an older deliverable.
     await fs.copyFile(target,output,(await import('node:fs')).constants.COPYFILE_EXCL);
-    console.log(JSON.stringify({output,frames:count,duration,fps,width,height,audio:audio??null,frames_directory:keep?temp:null}));
+    console.log(JSON.stringify({output,frames:count,duration,fps,width,height,audio:audio??null,audioRate:audio?audioRate:null,frames_directory:keep?temp:null}));
   }finally{
     if(browser)await browser.close();
     if(!keep)await fs.rm(temp,{recursive:true,force:true});

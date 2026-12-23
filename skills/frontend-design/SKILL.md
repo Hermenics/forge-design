@@ -39,6 +39,9 @@ proportion, image treatment and interaction. A quiet interface can be memorable.
 - Render actual text before fixing typography. Choose by language coverage,
   role, voice and loading constraints; one family or system type can work.
   Check long headings, paragraphs, numbers, small labels and narrow wrapping.
+  Try increased text size on the narrowest view. Inspect the actual word
+  breaks, including mastheads alongside artwork. Reflow nearby decorations
+  before squeezing a title into a clipped or single-letter final line.
 - Give colors semantic and expressive roles. Judge distribution alongside real
   imagery; strong accents are useful where attention is warranted, not everywhere.
   Check text contrast, focus, selection, errors and theme variations.

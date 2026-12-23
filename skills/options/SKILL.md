@@ -21,9 +21,10 @@ medium-specific design and behavior guidance in the selected implementation.
 Keep stable turn and option IDs, newest exploration first, prior turns intact,
 visible labels and references between options in every stack. Implement the
 comparison view with the target's components, list/grid layouts and actual
-navigation or scroll behavior. Browser anchor links/helmet/canvas metadata below
-apply only in that host; native alternatives use supported identifiers and
-selection/navigation. Do not introduce a WebView or browser canvas solely to
+navigation or scroll behavior. In ordinary HTML, keep native fragment links to the
+outer option elements and verify that each link reaches its intended content.
+Only a compatible editor supplies the `helmet` wrapper and canvas metadata.
+Use supported identifiers and navigation on native platforms. Do not introduce a WebView or browser canvas solely to
 show options. Preserve the brief's fidelity and actionable follow-ups.
 
 ## Compare directions
@@ -37,7 +38,7 @@ alternatives, not an arbitrary quota. Preserve identifiers and prior rounds.
 
 ## Original browser / host recipe
 
-Present multiple design options as a vertical stack of turns — each turn of options is its own `<section>`, newest turn at the **top**, and every option gets a stable `{turn}{letter}` id (`1a`, `1b`, `2a`…) that the user references back in chat and you cross-link between turns. Always include `<meta name="design_doc_mode" content="canvas">` in `<helmet>` — the host provides pan/zoom, so the user can freely zoom out on designs wider than the viewport.
+Present multiple design options as a vertical stack of turns — each turn of options is its own `<section>`, newest turn at the **top**, and every option gets a stable `{turn}{letter}` id (`1a`, `1b`, `2a`…) that the user references back in chat and you cross-link between turns. In an editor that implements this canvas mode, include `<meta name="design_doc_mode" content="canvas">` in `<helmet>` to enable host pan and zoom. For ordinary HTML, use semantic sections, native links and a responsive layout. The wrapper and direct-child rules below are specific to the editor.
 
 **How to write it** — put one `<style>` block in `<helmet>`, then one `<section class="dv-turn">` per turn as a **direct child of the root** (right after `</helmet>`, no wrapper). When the user asks for another round, **insert the new section ABOVE the existing ones** so the latest work sits at the top; never reorder, renumber, or delete earlier turns.
 

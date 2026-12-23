@@ -33,8 +33,20 @@ PDF is a separate real export, not satisfied by delivering only an app preview.
 
 ## Original browser / host recipe
 
-For this compatible browser-host route, create a presentation deck as a single
-self-contained HTML page.
+Use a single HTML entry point. During authoring, keep the local
+`deck-stage.js` beside it. When a single standalone file is requested, follow
+[standalone HTML export](../save-as-standalone-html/SKILL.md) and exercise
+navigation on the isolated final file. A folder with a sibling script is an
+offline bundle, not a single file.
+
+For notes, use a JSON array in `<script type="application/json"
+id="speaker-notes">` with one string per slide in order. A normal browser
+can store these notes without displaying a presenter panel. When validating
+the bundled stage, wait for slide collection and compare the loaded notes
+to the authored strings. A slide's `data-speaker-notes` attribute takes
+priority, including an intentional empty value. Update the JSON order when
+reordering slides that rely on positional notes. Check exported notes
+separately and only promise a presenter view when one exists.
 
 Design for the actual audience, purpose and viewing context. A presentation is
 not a website: account for pacing, projection or independent reading as the brief
@@ -46,7 +58,7 @@ already established.
 
 Use the brief and available context to infer duration and visual direction. Ask only when a missing choice would materially change the result; ground one focused question in the brief and offer useful options when they help. Otherwise make a reasonable, disclosed assumption. The absence of a supplied design system alone does not require a question.
 
-Choose the slide dimensions and aspect ratio from the requested format, supplied template, and viewing context; 1920×1080 is a usable default for an unspecified 16:9 browser deck, not a design rule. In a compatible `deck-stage` host, use its stage/navigation/scaling contract instead of rebuilding it: copy `deck_stage.js`, set the element's width and height to the chosen design size, and provide one `<section data-label="…">` per slide. The component handles letterboxing, keyboard + tap navigation, slide count, speaker notes, validation tags, and print-to-PDF. Load it with a plain `<script src="deck-stage.js"></script>` — it is vanilla JS, not JSX. For PPTX export through the compatible host, pass `resetTransformSelector: "deck-stage"` to `gen_pptx`; the component's `noscale` attribute disables shadow-DOM scaling for capture.
+Choose the slide dimensions and aspect ratio from the requested format, supplied template, and viewing context; 1920×1080 is a usable default for an unspecified 16:9 browser deck, not a design rule. In a compatible `deck-stage` host, use its stage/navigation/scaling contract instead of rebuilding it: copy the bundled `deck-stage.js` (host tool kind `deck_stage.js`), set the element's width and height to the chosen design size, and provide one `<section data-label="…">` per slide. The component handles letterboxing, keyboard + tap navigation, slide count, speaker notes, validation tags, and print-to-PDF. Load it with a plain `<script src="deck-stage.js"></script>` — it is vanilla JS, not JSX. For PPTX export through the compatible host, pass `resetTransformSelector: "deck-stage"` to `gen_pptx`; the component's `noscale` attribute disables shadow-DOM scaling for capture.
 
 In a compatible browser editor, prefer literal HTML for content users are expected to edit directly; use framework-rendered or generated content when the chosen stack, data, or interaction calls for it. Keep leaf text and repeated markup separate when that enables the host's direct-edit path. Add the `tweaks-panel.jsx` only when the brief or host workflow benefits from editable controls for meaningful parameters; it is optional and is not a requirement for a deck.
 
@@ -67,6 +79,11 @@ Vary composition to suit the slide's purpose: typographic statements, evidence, 
 Critical: AVOID PUTTING TOO MUCH TEXT ON SLIDES! This is a common failure mode. In your plan or thinking, discuss which parts of the story would be best as tables, diagrams, quotes, or images.
 
 Keep recurring slide roles and elements consistent when that helps comparison or orientation; vary them when the content or narrative purpose benefits from a different treatment.
+
+Set a foreground color alongside each slide's background. The starter's
+shadow host defaults to white text and sets its own font, so a body color
+or font alone may not reach the slides. Inspect the computed contrast of
+labels, ticks and notes controls on each distinct surface.
 
 The deck-stage component absolutely positions every slotted child for you — do NOT set position/inset/width/height on the slide `<section>` elements yourself.
 

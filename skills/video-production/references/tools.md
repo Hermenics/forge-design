@@ -66,13 +66,15 @@ Load assets before resolving `renderAt`. Do not use browser-clock animation or c
 node SKILL_DIR/scripts/render_html.mjs scene.html --out edit/final.mp4 --audio audio/mix.wav
 ```
 
-Install `playwright` locally and its Chromium browser if not already available and authorized. Optional `PLAYWRIGHT_MODULE` can point to a known installed Playwright module. The helper uses local file access, disallows HTTP(S) dependencies during rendering, records browser exceptions, captures every frame at `frame/fps`, then encodes/muxes using FFmpeg. It requires duration×fps to be integral and fails if supplied audio is shorter than the film. Longer audio is trimmed intentionally to the film length. It preserves captured frames only with `--keep-frames`.
+Use an available Playwright installation. Set `PLAYWRIGHT_MODULE` to its absolute module path when the helper is outside the project's module tree. By default Playwright starts its managed Chromium. To use an existing compatible Chrome or Chromium binary, append `--browser "/absolute/path/to/executable"`. Supply the executable itself, including the path inside an app bundle on macOS. The helper starts a fresh browser and does not attach to an existing session. Verify a short pilot with the selected version before a full render. The helper uses local file access, disallows HTTP(S) dependencies during rendering, records browser exceptions, captures every frame at `frame/fps`, then encodes/muxes using FFmpeg. It requires duration×fps to be integral and fails if supplied audio is shorter than the film. Longer audio is trimmed intentionally to the film length. The AAC target is 128 kb/s for mono or 192 kb/s otherwise. If the encoder times out, preserve the input and diagnose the audio and video streams separately. It preserves captured frames only with `--keep-frames`.
 
 ## Media review
 
 ```bash
 python3 SKILL_DIR/scripts/media_review.py final.mp4 --out edit/review --analyze --times 0,1,2,5
 ```
+
+Give each run a fresh review directory. A previous `report.json` is preserved and the command will reject reuse. Choose timestamps strictly before the source duration or omit `--times` for short videos.
 
 Creates `probe.json`, `report.json`, actual decoded PNG frames, and `contact-sheet.jpg`. By default samples 12 timestamps across the playable interval. `--times` accepts explicit seconds and rejects out-of-range values. `--analyze` adds full-decode black/silence and EBU R128 logs; inspect them and interpret against the story. The report deliberately leaves subjective visual quality, lip sync, and listening unverified. Open the images and perform those checks separately.
 

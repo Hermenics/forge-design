@@ -28,23 +28,20 @@ Scale searches to the evidence needed and active runtime rules.
 
 ## Original browser / host recipe
 
-The user wants findings grounded in current, real sources — not your
-prior knowledge alone. Use the web_search and web_fetch tools to
-investigate BEFORE designing anything.
+Use the available search and retrieval tools to inspect the relevant
+sources before presenting research findings.
 
-Research process — go wide before you synthesize:
-- Run MULTIPLE searches: 4-10 web_search calls, never fewer than 4.
-  One search is not research — it bets everything on your first
-  phrasing. Stop only when new queries stop surfacing new
-  information, even if that takes more than 10.
-- Vary the queries: split the ask into concrete sub-questions
-  (specific beats broad) and hit the important ones from several
-  angles — different terms, different source types.
-- Pull a LOT of data: web_fetch many results, not just a top hit.
-  Favor the primary sources behind the hits (the paper, the filing,
-  the announcement, the docs — not a blog's summary of them) and
-  extract specifics: numbers, dates, names, direct quotes.
-- Cross-check every load-bearing figure across independent sources.
+- Break the question into verifiable claims. Vary search terms and source
+  types where this can expose missing evidence or disagreement.
+- Open primary sources and verify the relevant passage, date, version and
+  units. For a narrow official lookup, prioritize the issuing authority.
+  For a broad comparison, cover distinct perspectives and check for
+  counterexamples. Stop when the relevant claims are supported or clearly
+  qualified and further searches add no material evidence.
+- Cross-check consequential empirical figures across independent sources.
+  For a standard or official definition, verify the exact version, section,
+  date, units and exceptions with its issuing authority. Related guidance from
+  the same publisher can clarify the text but is not independent corroboration.
   When sources disagree, report the disagreement — don't average it
   away or pick silently.
 - Keep the trail: note which source said what as you go, with URLs.

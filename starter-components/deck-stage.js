@@ -17,6 +17,9 @@
  */
 /* BEGIN USAGE */
 /**
+ * In these examples, remove the backslash from closing script tags when
+ * writing HTML. It protects this comment when the starter itself is inlined.
+ *
  * <deck-stage> — reusable web component for HTML decks.
  *
  * Handles:
@@ -98,7 +101,7 @@
  *     <section data-label="Title">...</section>
  *     <section data-label="Agenda">...</section>
  *   </deck-stage>
- *   <script src="deck-stage.js"></script>
+ *   <script src="deck-stage.js"><\/script>
  *
  * The :not(:defined) rule prevents a flash of the first slide at its
  * authored styles before this script runs and attaches the shadow root.
@@ -682,6 +685,7 @@
       this._onKey = this._onKey.bind(this);
       this._onResize = this._onResize.bind(this);
       this._onSlotChange = this._onSlotChange.bind(this);
+      this._loadNotes = this._loadNotes.bind(this);
       this._onMouseMove = this._onMouseMove.bind(this);
       this._onTap = this._onTap.bind(this);
       this._onMessage = this._onMessage.bind(this);
@@ -708,7 +712,11 @@
       // (wrong scale, and it offsets the stage so the thumb shows a gutter).
       if (/[?&]_snthumb=/.test(location.search)) this.setAttribute('no-rail', '');
       this._render();
-      this._loadNotes();
+      // During parser-time upgrade the JSON block may follow the stage.
+      // The initial slot event can fire before that block has been parsed.
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', this._loadNotes, { once: true });
+      }
       this._syncPrintPageRule();
       this._ensurePrintSizingMeta();
       this._ensureTextWrapDefaults();
@@ -1040,6 +1048,7 @@
       // A disconnect mid-drag never gets a dragend, so the document-level
       // drag tracker must be torn down here like every other global hook.
       this._stopDragTrack();
+      document.removeEventListener('DOMContentLoaded', this._loadNotes);
       window.removeEventListener('keydown', this._onKey);
       window.removeEventListener('resize', this._onResize);
       window.removeEventListener('mousemove', this._onMouseMove);
@@ -1427,6 +1436,9 @@
         return tag !== 'TEMPLATE' && tag !== 'SCRIPT' && tag !== 'STYLE';
       });
       this._slideSet = new Set(this._slides);
+      // Merge per-slide overrides and the JSON fallback against the current
+      // ordered slot contents on first mount and whenever slides change.
+      this._loadNotes();
       // Selection is element-keyed: drop entries whose slide is gone
       // (deleted, or replaced wholesale by a host re-render).
       if (this._selected && this._selected.size) {

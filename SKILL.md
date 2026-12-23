@@ -15,33 +15,39 @@ This folder is the complete skill package. Resolve all paths relative to this
 
 ## Design workflow
 
-1. Read [runtime compatibility](~/forge-design/references/runtime-compatibility.md). Use the
+1. Read [runtime compatibility](references/runtime-compatibility.md). Use the
    tools actually exposed by the current environment.
-2. Read [stack selection and adaptation](~/forge-design/references/stacks.md). Follow the user's
+2. Read [stack selection and adaptation](references/stacks.md). Follow the user's
    explicit stack; otherwise inspect and extend the existing project. Determine
    the implementation stack separately from the requested output format.
    Understand the medium, audience, dimensions, content, and desired behavior.
    Inspect provided files, code, brand assets, references, and design-system
    templates before choosing a direction. Ask only for information that changes
    the result; do not ask again for choices already settled by the brief.
-3. Choose the recipe by medium. When Forge Design receives only a website URL, default to reproducing its frontend unless surrounding context indicates another intent. For URL-driven reproduction, read [Website replication](~/forge-design/skills/website-replication/SKILL.md) and preserve the reference rather than inventing a new visual direction. Use [CLI Frontend](~/forge-design/skills/cli-frontend/SKILL.md) for terminal applications
-   and [Terminal design](~/forge-design/skills/terminal-design/SKILL.md) for expressive terminal output,
-   artwork and animation. Use [Hi-fi design](~/forge-design/skills/hi-fi-design/SKILL.md) for other
+3. Choose the recipe by medium. For a bare website URL, default to
+   [Website replication](skills/website-replication/SKILL.md) unless the context
+   indicates another intent. A URL alone grants no permission. Confirm authority
+   to observe the site and separately to reuse its assets or source. Check the
+   required sandbox before capture. For terminal applications, begin with
+   [CLI Frontend](skills/cli-frontend/SKILL.md) and use
+   [Terminal design](skills/terminal-design/SKILL.md) for cell widths, layout,
+   color, resize and cleanup. For terminal artwork or animation, start directly
+   with Terminal design. Use [Hi-fi design](skills/hi-fi-design/SKILL.md) for other
    interface discovery. Documents, decks, video, 3D and other media use their own recipes,
    not a compulsory interface workflow. For new visual languages, brand extensions
-   or substantial redesigns, read [Art direction](~/forge-design/references/art-direction.md),
+   or substantial redesigns, read [Art direction](references/art-direction.md),
    regardless of whether a brand already exists. Small edits and exports do not
    restart discovery.
 4. Choose a coherent visual system from the brief: hierarchy, type or glyph
    vocabulary, palette, spacing, material and interaction. Distinguish faithful
    reproduction, creative extension and new direction. Read
-   [Frontend design](~/forge-design/skills/frontend-design/SKILL.md) for graphical interface
-   aesthetics. For explorations, use [Options](~/forge-design/skills/options/SKILL.md), preserving
+   [Frontend design](skills/frontend-design/SKILL.md) for graphical interface
+   aesthetics. For explorations, use [Options](skills/options/SKILL.md), preserving
    stable option IDs and comparing coherent directions with equivalent content.
 5. Read the relevant starter's `BEGIN USAGE` block and reuse it when compatible
    with the target. For another runtime, use or implement its needed native
    equivalent under the stack guide. Use a matching design-system template first.
-   Before implementation, use [visual verification](~/forge-design/references/visual-verification.md)
+   Before implementation, use [visual verification](references/visual-verification.md)
    to choose the smallest observable check for each consequential risk: name the
    action or input and the expected result. A small edit needs only its affected
    behavior and likely regression, not a separate test plan.
@@ -52,13 +58,13 @@ This folder is the complete skill package. Resolve all paths relative to this
    result with its expected result, fix demonstrated defects, and repeat affected
    checks, including dependent views. A planned check, source inspection or
    attractive capture is not evidence that the behavior passed. Use
-   [visual verification](~/forge-design/references/visual-verification.md) and the active
+   [visual verification](references/visual-verification.md) and the active
    environment's requirements; a capture alone is not a review.
    Then deliver using an available preview, attachment, or file link. State only
    checks and exports that actually ran, with their scope and material gaps.
    Reading a file alone does not show it to the user.
 
-For finished video production, follow [Video production](~/forge-design/skills/video-production/SKILL.md)
+For finished video production, follow [Video production](skills/video-production/SKILL.md)
 through its editorial, audio and actual-export workflow; the generic browser
 starters are not required by that route.
 
@@ -91,7 +97,7 @@ official assets.
 
 - Work in the selected stack and its native file formats. Give files descriptive
   names. When the selected output is a browser Design Component, read
-  [Design Components](~/forge-design/references/design-components.md) before authoring; its
+  [Design Components](references/design-components.md) before authoring; its
   streaming template, logic, props, and mount rules apply only in that host.
 - Keep a significant revision as a new version when the old design must remain
   available. Prefer adding variations within the existing design when that lets
@@ -175,38 +181,41 @@ environment-specific steps; browser examples never mandate a stack migration.
 
 | Request | Read |
 | --- | --- |
-| Interactive CLI, TUI or terminal application frontend | [CLI Frontend](~/forge-design/skills/cli-frontend/SKILL.md) |
-| Expressive terminal output, artwork or animation | [Terminal design](~/forge-design/skills/terminal-design/SKILL.md) |
-| Create, edit or review a slide presentation | [Slide design](~/forge-design/skills/slide-design/SKILL.md) |
-| Paged document or report | [Make a doc](~/forge-design/skills/make-a-doc/SKILL.md) |
-| Working app prototype | [Interactive prototype](~/forge-design/skills/interactive-prototype/SKILL.md) |
-| Rough layouts or storyboards | [Wireframe](~/forge-design/skills/wireframe/SKILL.md) |
-| Timeline-based animation design or preview | [Animated video](~/forge-design/skills/animated-video/SKILL.md) |
-| Finished video from raw footage or a prompt, captions, audio, trailers or 3D films | [Video production](~/forge-design/skills/video-production/SKILL.md) |
-| Design system or UI kit | [Create design system](~/forge-design/skills/create-design-system/SKILL.md) |
-| Recreate the frontend of a website from its URL; inspect assets and verify visual fidelity | [Website replication](~/forge-design/skills/website-replication/SKILL.md) |
-| Interface aesthetic direction, including creative brand extensions | [Frontend design](~/forge-design/skills/frontend-design/SKILL.md) |
-| Map or geographic graphic | [Maps & geography](~/forge-design/skills/maps-geography/SKILL.md) |
-| Inspectable, exportable 3D model | [3D object](~/forge-design/skills/3d-object/SKILL.md) |
-| Send-ready email | [HTML email](~/forge-design/skills/html-email/SKILL.md) |
-| Printable flier | [Flier](~/forge-design/skills/flier/SKILL.md) |
-| In-design controls | [Make tweakable](~/forge-design/skills/make-tweakable/SKILL.md) |
-| AI integration in a prototype | [AI API in prototypes](~/forge-design/skills/ai-api-in-prototypes/SKILL.md) |
-| Findings grounded in live sources | [Web research](~/forge-design/skills/web-research/SKILL.md) |
-| Print-based PDF | [Save as PDF](~/forge-design/skills/save-as-pdf/SKILL.md) |
-| PowerPoint with native editable objects | [Export as PPTX, editable](~/forge-design/skills/export-as-pptx-editable/SKILL.md) |
-| PowerPoint with slides as images | [Export as PPTX, screenshots](~/forge-design/skills/export-as-pptx-screenshots/SKILL.md) |
-| Self-contained offline HTML | [Save as standalone HTML](~/forge-design/skills/save-as-standalone-html/SKILL.md) |
-| Developer handoff | [Handoff to Code](~/forge-design/skills/handoff-to-code/SKILL.md) |
+| Interactive CLI, TUI or terminal application frontend | [CLI Frontend](skills/cli-frontend/SKILL.md) |
+| Terminal rendering, cell layout, artwork or animation | [Terminal design](skills/terminal-design/SKILL.md) |
+| Create, edit or review a slide presentation | [Slide design](skills/slide-design/SKILL.md) |
+| Create a browser deck with navigation and notes | [Make a deck](skills/make-a-deck/SKILL.md) |
+| Paged document or report | [Make a doc](skills/make-a-doc/SKILL.md) |
+| Working app prototype | [Interactive prototype](skills/interactive-prototype/SKILL.md) |
+| Rough layouts or storyboards | [Wireframe](skills/wireframe/SKILL.md) |
+| Timeline-based animation design or preview | [Animated video](skills/animated-video/SKILL.md) |
+| Finished video from raw footage or a prompt, captions, audio, trailers or 3D films | [Video production](skills/video-production/SKILL.md) |
+| Design system or UI kit | [Create design system](skills/create-design-system/SKILL.md) |
+| Recreate the frontend of a website from its URL; inspect assets and verify visual fidelity | [Website replication](skills/website-replication/SKILL.md) |
+| Interface aesthetic direction, including creative brand extensions | [Frontend design](skills/frontend-design/SKILL.md) |
+| Map or geographic graphic | [Maps & geography](skills/maps-geography/SKILL.md) |
+| Inspectable, exportable 3D model | [3D object](skills/3d-object/SKILL.md) |
+| Send-ready email | [HTML email](skills/html-email/SKILL.md) |
+| Printable flier | [Flier](skills/flier/SKILL.md) |
+| In-design controls | [Make tweakable](skills/make-tweakable/SKILL.md) |
+| AI integration in a prototype | [AI API in prototypes](skills/ai-api-in-prototypes/SKILL.md) |
+| Findings grounded in live sources | [Web research](skills/web-research/SKILL.md) |
+| Print-based PDF | [Save as PDF](skills/save-as-pdf/SKILL.md) |
+| PowerPoint with native editable objects | [Export as PPTX, editable](skills/export-as-pptx-editable/SKILL.md) |
+| PowerPoint with slides as images | [Export as PPTX, screenshots](skills/export-as-pptx-screenshots/SKILL.md) |
+| Self-contained offline HTML | [Save as standalone HTML](skills/save-as-standalone-html/SKILL.md) |
+| Developer handoff | [Handoff to Code](skills/handoff-to-code/SKILL.md) |
 
 The two internal helpers retain their original roles:
 
-- [Hi-fi design](~/forge-design/skills/hi-fi-design/SKILL.md): design discovery and construction
+- [Hi-fi design](skills/hi-fi-design/SKILL.md): design discovery and construction
   before starting new design work.
-- [Options](~/forge-design/skills/options/SKILL.md): multiple alternatives with stable option
+- [Options](skills/options/SKILL.md): multiple alternatives with stable option
   IDs, newest exploration first, and earlier turns preserved.
 
-Combine skills when the brief spans them, such as deck + research + PPTX.
+Combine skills when the brief spans them. For example, a new browser deck
+with an editable PowerPoint export uses Slide design, Make a deck and Export
+as PPTX (editable). Test each requested format separately.
 Read the design-system skill attached to the user's actual project when present;
 its matching templates take precedence over generic starters.
 
@@ -222,20 +231,22 @@ project's files. Native source counterparts are created for the current task,
 not assumed to be bundled here.
 
 The original `copy_starter_component` tool uses underscores in `kind`, while
-the bundled filenames use hyphens. Use this exact mapping:
+the bundled filenames use hyphens. Keep the extension in both names. When
+evaluating a checkout, resolve all instructions and assets from that same
+checkout, including this table. A plugin cache can be a different revision.
 
 | Original tool kind | Bundled source | Role |
 | --- | --- | --- |
-| `deck_stage.js` | [deck-stage.js](~/forge-design/starter-components/deck-stage.js) | Slide scaling, navigation, multi-selection and editing rail, notes, and print geometry |
-| `doc_page.js` | [doc-page.js](~/forge-design/starter-components/doc-page.js) | Flowing or explicitly paginated documents and print geometry |
-| `animations_v3.jsx` | [animations-v3.jsx](~/forge-design/starter-components/animations-v3.jsx) | Continuous composition clock, scenes, captions, and host timeline/export contracts |
-| `three_d_stage.js` | [three-d-stage.js](~/forge-design/starter-components/three-d-stage.js) | three.js viewer, lighting, camera, orbit controls, OBJ/GLB export |
-| `ios_frame.jsx` | [ios-frame.jsx](~/forge-design/starter-components/ios-frame.jsx) | iOS device bezel, status bar, and keyboard |
-| `android_frame.jsx` | [android-frame.jsx](~/forge-design/starter-components/android-frame.jsx) | Android device bezel, status bar, and keyboard |
-| `macos_window.jsx` | [macos-window.jsx](~/forge-design/starter-components/macos-window.jsx) | macOS window chrome and composing primitives |
-| `browser_window.jsx` | [browser-window.jsx](~/forge-design/starter-components/browser-window.jsx) | Browser tabs and window chrome |
-| `tweaks_panel.jsx` | [tweaks-panel.jsx](~/forge-design/starter-components/tweaks-panel.jsx) | Tweak state, controls, and host activation/persistence protocol |
-| `image_slot.js` | [image-slot.js](~/forge-design/starter-components/image-slot.js) | User-fillable image slots with crop/reframing and source-credit support |
+| `deck_stage.js` | [deck-stage.js](starter-components/deck-stage.js) | Slide scaling, navigation, multi-selection and editing rail, notes, and print geometry |
+| `doc_page.js` | [doc-page.js](starter-components/doc-page.js) | Flowing or explicitly paginated documents and print geometry |
+| `animations_v3.jsx` | [animations-v3.jsx](starter-components/animations-v3.jsx) | Continuous composition clock, scenes, captions, and host timeline/export contracts |
+| `three_d_stage.js` | [three-d-stage.js](starter-components/three-d-stage.js) | three.js viewer, lighting, camera, orbit controls, OBJ/GLB export |
+| `ios_frame.jsx` | [ios-frame.jsx](starter-components/ios-frame.jsx) | iOS device bezel, status bar, and keyboard |
+| `android_frame.jsx` | [android-frame.jsx](starter-components/android-frame.jsx) | Android device bezel, status bar, and keyboard |
+| `macos_window.jsx` | [macos-window.jsx](starter-components/macos-window.jsx) | macOS window chrome and composing primitives |
+| `browser_window.jsx` | [browser-window.jsx](starter-components/browser-window.jsx) | Browser tabs and window chrome |
+| `tweaks_panel.jsx` | [tweaks-panel.jsx](starter-components/tweaks-panel.jsx) | Tweak state, controls, and host activation/persistence protocol |
+| `image_slot.js` | [image-slot.js](starter-components/image-slot.js) | User-fillable image slots with crop/reframing and source-credit support |
 
 For compatible browser targets, if `copy_starter_component` is exposed, pass its
 original `kind` and follow the returned mount instructions. Otherwise copy the mapped file with
@@ -244,7 +255,10 @@ imports must reference the destination path, not the installed skill directory.
 If a copy already exists, inspect local modifications before replacing it and
 keep the exact destination its callers already import.
 
-For browser targets, JavaScript web components load with normal scripts. JSX
+For browser targets, JavaScript web components load with normal scripts.
+For a [single offline file](skills/save-as-standalone-html/SKILL.md), bundle
+resources into the final HTML and open that file in isolation. Verify custom
+elements actually register before relying on their print or export behavior. JSX
 starters need the React/transpilation setup their usage blocks describe, or the existing project's
 equivalent build pipeline. In a compatible DC host, use the original import
 and mount contracts. Preserve print ownership, scene literals, stable IDs,

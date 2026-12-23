@@ -60,10 +60,18 @@ If — and only if — the user asked for Google Slides, also pass `"offer_googl
 
 - `resetTransformSelector: "deck-stage"` — same as editable mode; the component drops its shadow-DOM `transform: scale()` so the slides fill the locked iframe.
 - `slides[N].showJs`: `"document.querySelector('deck-stage').goTo(N)"` — 0-indexed, so slide 1 is `goTo(0)`.
-- `hideSelectors` is unnecessary — the overlay and tap-zones live in shadow DOM and aren't captured.
+- Only omit `hideSelectors` when the exporter actually excludes the shadow
+  controls. A browser screenshot includes painted Shadow DOM. In a temporary
+  capture context, enable `noscale`, hide the starter's `.export-hidden` controls
+  inside its open shadow root, and verify the active slide bounds and pixels.
+  Keep the original deck and its normal navigation intact.
 
 ### Validation
 
 Same flags as editable mode. Watch for `duplicate_adjacent` (showJs didn't navigate) and `reset_selector_miss` / `slide_size_mismatch` (your `resetTransformSelector` matched nothing or didn't size to width × height).
 
-Speaker notes from `#speaker-notes` are attached automatically. Page reloads after.
+The host exporter reads notes from `#speaker-notes` and reloads the page.
+Other generators must attach the correct notes explicitly. Check every saved
+slide for a single full-size picture, zero crop, correct aspect ratio, no UI
+and no missing notes. Compare the embedded images to the intended captures,
+then render the saved presentation to catch placement errors.

@@ -57,7 +57,7 @@ class SecurityTests(unittest.TestCase):
             with self.subTest(value=value),self.assertRaises(ValueError):connect_authority(value)
     def test_fixture_paths_are_repository_confined(self):
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d);engine=root/'engine';engine.mkdir();fixtures=root/'tests'/'fixtures';fixtures.mkdir(parents=True)
+            root=Path(d).resolve();engine=root/'engine';engine.mkdir();fixtures=root/'tests'/'fixtures';fixtures.mkdir(parents=True)
             good=fixtures/'site.html';good.write_text('<!doctype html><title>fixture</title>')
             outside=root/'outside.html';outside.write_text('<html>no</html>')
             with patch.object(core,'HERE',engine):

@@ -4,7 +4,7 @@ Website Replication v5.1 keeps the v5 capture, import, observation, and comparis
 
 ## Quick start
 
-From `~/forge-design/skills/website-replication`:
+From the directory containing this README, check eligibility first. Only run setup for a missing image on an eligible host.
 
 ```sh
 python engine/forge.py sandbox doctor
@@ -46,7 +46,18 @@ The browser and proxy containers use `--network none`. Source connections reach 
 
 ## Tests and reports
 
-Run the local unit suite from this directory in an environment with the pinned Python requirements:
+For offline unit checks on Linux or macOS, use Python 3.10+ with the pinned
+requirements, a local `/usr/bin/timeout` supporting `--signal=KILL` and a POSIX
+filesystem. The runtime policy tests use mock Linux inputs. The host platform
+gate and filesystem operations are tested separately. These results do not
+establish browser isolation, successful network capture or live fidelity.
+
+```sh
+(cd tests && python -m unittest -v test_engine test_preview_relay test_proxy_policy test_sandbox test_source_broker)
+```
+
+For the full run including real resource and integration probes, use the
+validated Linux profile and check for skipped classes separately.
 
 ```sh
 python -m unittest discover -s tests -p 'test_*.py' -v
