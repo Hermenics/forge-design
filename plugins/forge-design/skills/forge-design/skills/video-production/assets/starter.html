@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="pt-BR"><meta charset="utf-8"><title>Seekable scene scaffold</title>
+<style>html,body{margin:0;background:#131919;overflow:hidden}canvas{display:block;width:960px;height:540px}</style>
+<canvas id="stage" width="960" height="540"></canvas>
+<script>
+// Copy into the project and redesign for the actual brief. No external assets.
+window.VIDEO={width:960,height:540,duration:6,fps:30};
+const canvas=document.getElementById('stage'),ctx=canvas.getContext('2d');
+const clamp=x=>Math.max(0,Math.min(1,x));
+const ease=x=>1-Math.pow(1-clamp(x),3);
+window.renderAt=function(t){
+  const W=canvas.width,H=canvas.height;
+  ctx.clearRect(0,0,W,H);ctx.fillStyle='#131919';ctx.fillRect(0,0,W,H);
+  const grow=ease((t-.15)/1.0),reveal=ease((t-1.8)/.65);
+  ctx.save();ctx.translate(W*.5,H*.5);ctx.rotate(-.16*(1-grow));
+  ctx.strokeStyle='#92c2b8';ctx.lineWidth=5;
+  ctx.beginPath();ctx.arc(0,-42,55+45*grow,Math.PI*.1,Math.PI*(.1+1.8*grow));ctx.stroke();
+  ctx.fillStyle='#d7dfd8';ctx.fillRect(-5,-128*grow,10,128*grow);
+  ctx.restore();
+  ctx.globalAlpha=reveal;ctx.fillStyle='#f2efe5';ctx.textAlign='center';
+  ctx.font='600 58px sans-serif';ctx.fillText('Uma ideia. Em movimento.',W/2,360+18*(1-reveal));
+  ctx.fillStyle='#a8bbb7';ctx.font='22px sans-serif';ctx.fillText('Substitua esta cena pelo seu projeto.',W/2,402);
+  ctx.globalAlpha=1;
+};
+window.renderAt(0);
+</script></html>

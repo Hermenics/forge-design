@@ -1,0 +1,10 @@
+{
+  "name": "forge-design",
+  "description": "Design interfaces, prototypes, design systems, presentations, documents, motion, 3D objects and terminal UIs. Export deliverables and prepare developer handoff.",
+  "version": "1.0.0",
+  "author": {
+    "name": "Hermenics"
+  },
+  "repository": "https://github.com/Hermenics/forge-design",
+  "license": "MIT"
+}

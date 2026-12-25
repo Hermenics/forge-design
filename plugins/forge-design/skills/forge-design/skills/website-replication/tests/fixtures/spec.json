@@ -1,0 +1,146 @@
+{
+  "coverage": {
+    "reviewed": true,
+    "notes": "Fixture: all interactive controls and three main sections reviewed. Motion is exercised separately.",
+    "desktop": {
+      "sections": [
+        "#hero",
+        "#details",
+        "#footer"
+      ],
+      "primary_cases": [
+        "menu",
+        "scroll",
+        "move"
+      ],
+      "motion_required": true,
+      "motion_cases": [
+        "move"
+      ],
+      "control_map": {
+        "#open": "menu",
+        "#more": "menu",
+        "#move": "move"
+      }
+    },
+    "mobile": {
+      "sections": [
+        "#hero",
+        "#details",
+        "#footer"
+      ],
+      "primary_cases": [
+        "menu",
+        "scroll",
+        "move"
+      ],
+      "motion_required": true,
+      "motion_cases": [
+        "move"
+      ],
+      "control_map": {
+        "#open": "menu",
+        "#more": "menu",
+        "#move": "move"
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "menu",
+      "views": [
+        "desktop",
+        "mobile"
+      ],
+      "steps": [
+        {
+          "action": "click",
+          "selector": "#open",
+          "read_only": true,
+          "expect": {
+            "kind": "visible",
+            "selector": "#panel",
+            "changed": true
+          }
+        },
+        {
+          "action": "click",
+          "selector": "#more",
+          "read_only": true,
+          "expect": {
+            "kind": "text",
+            "selector": "#nested",
+            "value": "Nested content exact"
+          }
+        },
+        {
+          "action": "press",
+          "key": "Escape",
+          "expect": {
+            "kind": "hidden",
+            "selector": "#panel",
+            "changed": true
+          }
+        },
+        {
+          "expect": {
+            "kind": "focus",
+            "selector": "#open"
+          }
+        }
+      ]
+    },
+    {
+      "id": "scroll",
+      "views": [
+        "desktop",
+        "mobile"
+      ],
+      "steps": [
+        {
+          "action": "wheel",
+          "selector": "#scrollbox",
+          "y": 250,
+          "expect": {
+            "kind": "scroll",
+            "selector": "#scrollbox",
+            "min": 100
+          }
+        }
+      ]
+    },
+    {
+      "id": "move",
+      "views": [
+        "desktop",
+        "mobile"
+      ],
+      "steps": [
+        {
+          "action": "click",
+          "selector": "#move",
+          "read_only": true,
+          "expect": {
+            "kind": "attribute",
+            "selector": "#dot",
+            "name": "class",
+            "value": "move"
+          }
+        }
+      ],
+      "motion": {
+        "after_step": 0,
+        "samples_ms": [
+          0,
+          250,
+          500,
+          1000
+        ],
+        "tracks": {
+          "dot": "#dot"
+        }
+      },
+      "unused": false
+    }
+  ]
+}

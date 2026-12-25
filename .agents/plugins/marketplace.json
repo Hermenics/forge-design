@@ -1,0 +1,21 @@
+{
+  "name": "hermenics",
+  "plugins": [
+    {
+      "name": "forge-design",
+      "source": {
+        "source": "local",
+        "path": "./plugins/forge-design"
+      },
+      "description": "Design interfaces, prototypes, design systems, presentations, documents, motion, 3D objects and terminal UIs. Export deliverables and prepare developer handoff.",
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Design"
+    }
+  ],
+  "interface": {
+    "displayName": "Hermenics"
+  }
+}
