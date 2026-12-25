@@ -1,7 +1,7 @@
 {
   "name": "forge-design",
   "description": "Design interfaces, prototypes, design systems, presentations, documents, motion, 3D objects and terminal UIs. Export deliverables and prepare developer handoff.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": {
     "name": "Hermenics"
   },
@@ -13,6 +13,8 @@
     "shortDescription": "Design, prototype and export visual work",
     "longDescription": "Design interfaces, prototypes, design systems, presentations, documents, motion, 3D objects and terminal UIs. Export deliverables and prepare developer handoff.",
     "developerName": "Hermenics",
-    "category": "Design"
+    "category": "Design",
+    "logo": "./assets/logo.png",
+    "composerIcon": "./assets/logo.png"
   }
 }

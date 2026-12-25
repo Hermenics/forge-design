@@ -1,4 +1,4 @@
-# Forge Design
+# <img src="plugins/forge-design/assets/logo.png" width="48" alt=""> Forge Design
 
 Forge Design is a reusable design skill package for agent-assisted work across interfaces, prototypes, design systems, presentations, documents, motion, 3D, terminal graphics, and developer handoff.
 
@@ -11,11 +11,32 @@ client's skills directory to avoid loading two versions.
 
 ### ChatGPT Desktop
 
-1. Register the Git marketplace once using the [Codex CLI](#codex-cli):
-   `codex plugin marketplace add Hermenics/forge-design`.
-2. Restart ChatGPT Desktop and open the **Plugins Directory**.
-3. Select **Hermenics** as the source, find **Forge Design** and click **Install**.
-4. Start a new conversation and select Forge Design for your design task.
+Install Forge Design for **Codex in ChatGPT Desktop** using the Codex CLI
+on the same computer and under the same user account. In a terminal, check
+the registered marketplaces:
+
+```sh
+codex plugin marketplace list
+```
+
+If `hermenics` is missing, register it once:
+
+```sh
+codex plugin marketplace add Hermenics/forge-design
+```
+
+Registering the marketplace makes the plugin available. Install it and check
+that `forge-design@hermenics` shows **installed, enabled**:
+
+```sh
+codex plugin add forge-design@hermenics
+codex plugin list --marketplace hermenics
+```
+
+Quit and reopen ChatGPT Desktop, then start a new **Codex** thread. Type
+`$` in the prompt and search for `forge-design` to select the skill.
+If the plugin is missing from the public Plugins Directory, use the terminal
+steps above. The Git marketplace is a local source for your Codex profile.
 
 To refresh the Git source manually, run `codex plugin marketplace upgrade hermenics`
 and restart the app. [ChatGPT plugin documentation](https://developers.openai.com/plugins/build/plugins)
