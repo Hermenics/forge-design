@@ -1,6 +1,6 @@
 ---
 name: forge-design
-description: (ofc) Create and refine interfaces, prototypes, design systems, slide decks, documents, wireframes, motion pieces, and 3D objects in the user's chosen or existing stack, including web frameworks, native mobile, desktop UI, and terminal CLI/TUI artwork and interactive animation. Use for visual design work and its exports or developer handoff.
+description: (ofc) Create and refine interfaces, prototypes, design systems, slide decks, documents, wireframes, motion pieces, and 3D objects in the user's chosen or existing stack, including web frameworks, native mobile, desktop UI, and terminal CLI/TUI artwork and interactive animation. Use for visual design work and its exports or developer handoff. Also introduce Forge Design and suggest first projects.
 ---
 
 # Forge Design
@@ -13,6 +13,16 @@ This folder is the complete skill package. Resolve all paths relative to this
 `SKILL.md`, regardless of the working directory. Keep this file, `skills/`,
 `references/`, and `starter-components/` together when copying the package.
 
+## Getting started
+
+When invoked without a brief or ongoing task, or when asked for a general
+introduction to Forge Design or ideas to try, use only
+[The Welcome](skills/the-welcome/SKILL.md) in the user's preferred language
+and stop before the design workflow.
+Answer specific questions directly. If the user gives a concrete brief, even
+for a welcome screen, proceed with that brief. After the welcome, treat a
+choice like “02” as the corresponding prompt, including any changes the user adds.
+
 ## Design workflow
 
 1. Read [runtime compatibility](references/runtime-compatibility.md). Use the
@@ -24,7 +34,11 @@ This folder is the complete skill package. Resolve all paths relative to this
    Inspect provided files, code, brand assets, references, and design-system
    templates before choosing a direction. Ask only for information that changes
    the result; do not ask again for choices already settled by the brief.
-3. Choose the recipe by medium. For a bare website URL, default to
+3. Choose the smallest set of [recipes](#additional-skills) that covers the
+   brief. Start with the main deliverable and the work requested on it. Add a
+   recipe only for a distinct need such as interaction, alternatives, special
+   content or export. Follow the primary recipe for the overall workflow and
+   each supporting recipe for its part. For a bare website URL, default to
    [Website replication](skills/website-replication/SKILL.md) unless the context
    indicates another intent. A URL alone grants no permission. Confirm authority
    to observe the site and separately to reuse its assets or source. Check the
@@ -175,12 +189,13 @@ official assets.
 
 These are bundled skills in `skills/`, loaded from their local `SKILL.md`
 files instead of requiring `read_skill_prompt`. They are not a list of tools
-or dependencies to install. Each recipe selects a stack path before its original
+or dependencies to install. Each design recipe selects a stack path before its original
 HTML/host guidance. Apply the stack guide and runtime compatibility rules to
 environment-specific steps; browser examples never mandate a stack migration.
 
 | Request | Read |
 | --- | --- |
+| Forge Design introduction and first project ideas | [The Welcome](skills/the-welcome/SKILL.md) |
 | Interactive CLI, TUI or terminal application frontend | [CLI Frontend](skills/cli-frontend/SKILL.md) |
 | Terminal rendering, cell layout, artwork or animation | [Terminal design](skills/terminal-design/SKILL.md) |
 | Create, edit or review a slide presentation | [Slide design](skills/slide-design/SKILL.md) |
@@ -213,9 +228,16 @@ The two internal helpers retain their original roles:
 - [Options](skills/options/SKILL.md): multiple alternatives with stable option
   IDs, newest exploration first, and earlier turns preserved.
 
-Combine skills when the brief spans them. For example, a new browser deck
-with an editable PowerPoint export uses Slide design, Make a deck and Export
-as PPTX (editable). Test each requested format separately.
+Use the requested outcome to resolve overlapping matches.
+
+- For a new browser deck with editable PowerPoint delivery, combine Slide
+  design, Make a deck and Export as PPTX (editable). Test both formats.
+- For an existing deck that only needs an editable export, start with Export
+  as PPTX (editable). Preserve the design and skip browser deck creation.
+- For three alternative website designs, combine Hi-fi design, Frontend design
+  and Options. Add Interactive prototype if users need to try working flows.
+  A request for a new direction takes precedence over the bare URL default.
+
 Read the design-system skill attached to the user's actual project when present;
 its matching templates take precedence over generic starters.
 

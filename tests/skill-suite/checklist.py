@@ -50,8 +50,8 @@ def build(lab):
         pdf.line(M, H - y, W - M, H - y)
 
     for index, (key, cases) in enumerate(by_round.items(), 1):
-        if len(cases) > 27:
-            raise ValueError("Paginate cases before printing more than 27 per round")
+        if len(cases) > 28:
+            raise ValueError("Paginate cases before printing more than 28 per round")
         full = sum(r["score"] == 100 for r in cases)
         starter = json.loads((lab / key / "_starters/checks.json").read_text())
         rule(29, width=3.4)
@@ -78,11 +78,12 @@ def build(lab):
         for x, name in zip(x_positions, [*GATES, "Score"]):
             label(x, 164, name, 9.5, "Bold", align="center", limit=58)
         rule(171)
+        row_height = min(18.5, 500 / len(cases))
         for i, item in enumerate(cases):
-            y = 184 + 18.5 * i
+            y = 184 + row_height * i
             if i % 2 == 0:
                 pdf.setFillColor(HexColor("#f6f7f4"))
-                pdf.rect(M, H - y - 5.5, W - 2 * M, 18.5, fill=1, stroke=0)
+                pdf.rect(M, H - y - 5.5, W - 2 * M, row_height, fill=1, stroke=0)
             label(M + 4, y, item["skill"], 9.2, "Mono", limit=170)
             for x, gate in zip(x_positions, GATES):
                 ok = item[gate] == "PASS"
@@ -111,7 +112,7 @@ def build(lab):
         for i, line in enumerate(lines):
             label(M, 709 + i * 13, line, 9.8, limit=W - 2 * M)
         rule(783, PALE)
-        label(M, 801, "FORGE DESIGN   /   1 MAIN SKILL + 26 RECIPES", 9, "Mono")
+        label(M, 801, f"FORGE DESIGN   /   1 MAIN SKILL + {len(cases) - 1} RECIPES", 9, "Mono")
         label(W - M, 801, f"{index:02d} / {len(by_round):02d}", 9, "Mono", align="right")
         pdf.showPage()
     pdf.save()

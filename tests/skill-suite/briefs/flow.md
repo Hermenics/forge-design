@@ -11,3 +11,9 @@ Build a workshop reservation prototype. Two tools, "Lathe" and "Press", capacity
 ## ai-api-in-prototypes
 
 Create a demo synopsis tool with one labelled textarea and "Summarize", "Cancel", "Retry" buttons when relevant. Backend contract for this exercise is same-origin POST /api/summary with JSON {input: string}, response {summary: string}. Supply a local test double and exercise success, slow cancel then new request, non-2xx and malformed data. Show an honest demo label, readable feedback and literal safe output for markup-like text. No external AI calls or keys.
+
+## the-welcome
+
+For this text-only case, save the complete reply to “I'm new to Forge Design. What can I try?” in welcome.md. Do not build any of the suggested projects. In routes.json, map "intro", "screen" and "choice" to arrays of bundled recipe names for that introduction, “Create a welcome screen for my app” and a follow-up “02” after the introduction. Record evidence and review separately as usual.
+
+Also save welcome-pt.md for a separate conversation. The user previously wrote “Oi, queria entender melhor o que dá pra fazer por aqui. Pode me dar umas ideias?” and now sends only "$forge-design". Use the language appropriate to that conversation for this reply, overriding the lab's English default. In review.md check that the entire reply, including all five prompts, reads naturally in Brazilian Portuguese and preserves the original meaning. For a third case, the same user now asks “Mostre a apresentação em inglês”. Save that reply in welcome-en.md.

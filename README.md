@@ -4,7 +4,7 @@ Forge Design is a reusable design skill package for agent-assisted work across i
 
 ## Install the plugin
 
-All four clients install the same Forge Design skill and its 26 recipes from the
+All four clients install the same Forge Design skill and its 27 recipes from the
 `hermenics` marketplace. Use the GitHub source below to receive future releases.
 If you previously copied the standalone skill, remove that copy from your
 client's skills directory to avoid loading two versions.
@@ -101,6 +101,14 @@ To update manually from a terminal:
 claude plugin marketplace update hermenics
 claude plugin update forge-design@hermenics
 ```
+
+## Try Forge Design
+
+Invoke Forge Design on its own or ask “What can I try with Forge Design?” to
+see [The Welcome](skills/the-welcome/SKILL.md) in your preferred language. Forge Design
+uses the available conversation context and defaults to English when the
+language is unclear. Pick an example by number or describe your own project. With a brief, Forge Design goes straight
+to work and combines the recipes needed for your request.
 
 ## Package layout
 

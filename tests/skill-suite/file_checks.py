@@ -17,7 +17,27 @@ from wcwidth import wcswidth
 
 
 def file_case(c, browser):
-    if c.name in ("make-a-doc", "flier", "save-as-pdf"):
+    if c.name == "the-welcome":
+        recipe = (c.root / "skills/the-welcome/SKILL.md").read_text()
+        expected = recipe.split("\n---\n")[-1].strip()
+        reply = (c.folder / "welcome.md").read_text().strip()
+        c.main("Verbatim English welcome with five prompts", reply == expected and reply.count("\n> ") == 5)
+        localized = (c.folder / "welcome-pt.md").read_text().strip()
+        c.edge("Portuguese context survives a bare invocation",
+               localized.startswith("# ") and "Forge Design" in localized.splitlines()[0]
+               and re.search(r"(?i)bem[- ]vind|boas[- ]vind|que bom|olá", localized)
+               and re.findall(r"^\*\*(0[1-5]) ", localized, re.M) == ["01", "02", "03", "04", "05"]
+               and localized.count("\n> ") == 5 and localized.endswith("?**")
+               and not set(re.findall(r"^> .+", expected, re.M)).intersection(localized.splitlines()))
+        c.edge("Explicit English overrides Portuguese context",
+               (c.folder / "welcome-en.md").read_text().strip() == expected)
+        routes = json.loads((c.folder / "routes.json").read_text())
+        c.main("Introduction only", routes["intro"] == ["the-welcome"], routes)
+        c.edge("Welcome screen is a UI request", "frontend-design" in routes["screen"]
+               and "the-welcome" not in routes["screen"], routes)
+        c.edge("Choice 02 starts a working prototype", "interactive-prototype" in routes["choice"]
+               and "the-welcome" not in routes["choice"], routes)
+    elif c.name in ("make-a-doc", "flier", "save-as-pdf"):
         paper(c)
     elif c.name in ("terminal-design", "cli-frontend"):
         terminal(c)

@@ -36,7 +36,10 @@ def validate(lab):
     rounds = list(dict.fromkeys(r["round"] for r in data))
     latest = [r for r in data if r["round"] == rounds[-1]]
     count = len(latest)
-    assert count == 27 and len(rows) == count * len(rounds)
+    assignments = assignments_from_briefs(lab)
+    assert len(rows) == count * len(rounds)
+    for key in rounds:
+        assert {r["skill"] for r in data if r["round"] == key} == set(assignments)
     doc = BeautifulSoup((lab / "index.html").read_text(), "html.parser")
     links = [a["href"] for a in doc.select("[href]")] + [img["src"] for img in doc.select("img")]
     for link in links:
@@ -53,7 +56,6 @@ def validate(lab):
             local_target(lab, (file.parent.relative_to(lab) / url.path).as_posix())
             references += 1
     assert len(doc.select("details")) == count
-    assignments = assignments_from_briefs(lab)
     for item in data:
         card = doc.select_one(f'details[data-skill="{item["skill"]}"]')
         assert assignments[item["skill"]] in card.aside.get_text()
